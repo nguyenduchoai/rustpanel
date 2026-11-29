@@ -1,6 +1,7 @@
 mod atomic_file;
 pub mod docker_sock;
 pub mod executor;
+mod local_ownership;
 mod operation_journal;
 pub mod root_client;
 pub mod root_helper;

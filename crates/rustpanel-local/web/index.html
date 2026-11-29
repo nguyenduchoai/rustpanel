@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#20312f">
+  <title>RustPanel · Quản trị VPS</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/panel/assets/app.css">
+  <script src="/panel/assets/app.js" defer></script>
+</head>
+<body>
+  <noscript>Hãy bật JavaScript để đăng nhập và quản trị VPS bằng RustPanel.</noscript>
+  <main id="connecting" class="connecting">
+    <div class="wordmark"><span class="brand-mark" aria-hidden="true"></span>RustPanel</div>
+    <p id="connection-message" role="status">Đang kết nối với VPS…</p>
+    <button type="button" id="retry-session" class="button" hidden>Thử kết nối lại</button>
+  </main>
+
+  <main id="login-view" class="login-view" hidden>
+    <div class="login-shell">
+      <aside class="login-brand" aria-label="Máy chủ đang kết nối">
+        <div class="wordmark"><span class="brand-mark" aria-hidden="true"></span>RustPanel</div>
+        <div class="rack-art" aria-hidden="true">
+          <div class="rack-unit"><i></i><b></b></div>
+          <div class="rack-unit"><i></i><b></b></div>
+          <div class="rack-unit"><i></i><b></b></div>
+        </div>
+        <div class="login-host"><span>Máy chủ</span><strong class="host-value"></strong></div>
+      </aside>
+      <div class="login-content">
+        <h1>Đăng nhập</h1>
+        <p class="lead">Dùng tài khoản RustPanel trên VPS này.</p>
+        <form id="login-form" class="form-stack" method="post" action="/panel/api/login">
+          <label>Tên đăng nhập<input id="username" name="username" type="text" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+          <label for="password">Mật khẩu</label>
+          <div class="password-wrap">
+            <input id="password" name="password" type="password" required autocomplete="current-password">
+            <button type="button" id="toggle-password" aria-controls="password" aria-pressed="false">Hiện</button>
+          </div>
+          <p id="login-error" class="notice error" role="alert" hidden></p>
+          <button id="login-submit" type="submit" class="button primary wide">Đăng nhập</button>
+        </form>
+      </div>
+    </div>
+  </main>
+
+  <div id="dashboard" hidden>
+    <a class="skip" href="#overview">Đến nội dung chính</a>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a href="#overview" class="wordmark"><span class="brand-mark" aria-hidden="true"></span>RustPanel</a>
+        <nav aria-label="Điều hướng bảng quản trị"><a href="#overview">Tổng quan</a><a href="#websites">Website</a></nav>
+        <div class="account"><span id="account-name"></span><button type="button" id="logout">Đăng xuất</button></div>
+      </div>
+    </header>
+    <main class="content">
+      <p id="dashboard-error" class="notice error" role="alert" hidden></p>
+      <section id="overview" aria-labelledby="overview-title">
+        <div class="page-heading">
+          <div><p class="host-line"><span class="host-symbol" aria-hidden="true">›_</span><span class="host-value"></span></p><h1 id="overview-title" tabindex="-1">Tổng quan máy chủ</h1></div>
+          <div class="refresh"><button type="button" id="refresh" class="button secondary">Làm mới</button><span id="updated-at" class="muted"></span></div>
+        </div>
+        <div class="telemetry">
+          <div class="telemetry-heading"><h2>Tài nguyên VPS</h2><span id="helper-state" class="state" data-tone="neutral">Đang kết nối</span></div>
+          <div class="metrics">
+            <div class="metric"><h3>CPU ước tính</h3><strong id="cpu-value">—</strong><meter id="cpu-meter" min="0" max="100" aria-label="Tỷ lệ CPU ước tính từ tải hệ thống" hidden></meter><p id="cpu-detail">Chưa có số liệu</p></div>
+            <div class="metric"><h3>Bộ nhớ RAM</h3><strong id="ram-value">—</strong><meter id="ram-meter" min="0" max="100" aria-label="Tỷ lệ RAM đang sử dụng" hidden></meter><p id="ram-detail">Chưa có số liệu</p></div>
+            <div class="metric"><h3>Ổ đĩa</h3><strong id="disk-value">—</strong><meter id="disk-meter" min="0" max="100" aria-label="Tỷ lệ ổ đĩa đang sử dụng" hidden></meter><p id="disk-detail">Chưa có số liệu</p></div>
+          </div>
+          <div id="machine-facts" class="machine-facts" hidden><span id="os-fact"></span><span id="uptime-fact"></span></div>
+        </div>
+      </section>
+
+      <section id="websites" aria-labelledby="websites-title">
+        <div class="section-heading"><div><h2 id="websites-title">Website <span id="site-count" class="count"></span></h2><p class="muted">Trạng thái ghi nhận sau thao tác gần nhất.</p></div><button type="button" id="new-site" class="button primary"><span aria-hidden="true">＋</span> Tạo website</button></div>
+        <div class="site-panel">
+          <div id="site-search-wrap" class="search-wrap" hidden><label for="site-search">Tìm website</label><input id="site-search" type="search" placeholder="Tên website hoặc tên miền" autocomplete="off"></div>
+          <div id="site-columns" class="site-columns" aria-hidden="true" hidden><span>Website / tên miền</span><span>Loại website</span><span>Trạng thái</span><span></span></div>
+          <ul id="site-list" class="site-list" aria-label="Danh sách website"></ul>
+          <div id="site-empty" class="empty"><strong id="empty-title">Đang tải website…</strong><p id="empty-detail"></p></div>
+          <p id="filter-result" class="sr-only" role="status"></p>
+        </div>
+      </section>
+      <p id="dashboard-status" class="notice" role="status" hidden></p>
+    </main>
+  </div>
+
+  <dialog id="create-dialog" aria-labelledby="create-title">
+    <header class="dialog-heading"><h2 id="create-title">Tạo website</h2><button type="button" class="close" data-close aria-label="Đóng biểu mẫu">×</button></header>
+    <form id="create-form" class="dialog-form">
+      <div id="create-fields" class="form-stack">
+      <div class="form-grid">
+        <label>Tên website<input id="site-name" required maxlength="27" pattern="[a-z0-9][a-z0-9\-]{0,26}" title="Dùng tối đa 27 chữ thường, số hoặc dấu gạch ngang. Bắt đầu bằng chữ hoặc số." placeholder="cua-hang" autocapitalize="none" spellcheck="false"></label>
+        <label>Tên miền<input id="site-host" required maxlength="253" inputmode="url" placeholder="shop.example.com" autocapitalize="none" spellcheck="false"></label>
+      </div>
+      <p class="hint">Trỏ DNS của tên miền về VPS để mở website trong trình duyệt.</p>
+      <label>Loại website<select id="site-kind">
+        <option value="static">Website tĩnh từ Git</option><option value="proxy">Ứng dụng có sẵn trên VPS (reverse proxy)</option>
+        <optgroup label="Triển khai ứng dụng từ Git"><option value="php">PHP</option><option value="node">Node.js</option><option value="python">Python</option><option value="go">Go</option><option value="rust">Rust</option></optgroup>
+      </select></label>
+      <fieldset id="git-fields" class="field-group">
+        <legend>Mã nguồn</legend>
+        <label>Kho Git công khai (HTTPS)<input id="site-repo" required type="url" maxlength="512" placeholder="https://github.com/to-chuc/website.git" autocapitalize="none" spellcheck="false"></label>
+        <label>Nhánh Git<input id="site-branch" required value="main" maxlength="128" autocapitalize="none" spellcheck="false"></label>
+        <p id="source-hint" class="hint"></p>
+      </fieldset>
+      <div id="static-fields"><label class="check"><input id="spa" type="checkbox">Dùng index.html cho đường dẫn của ứng dụng SPA</label></div>
+      <fieldset id="runtime-fields" class="field-group" hidden disabled>
+        <legend>Môi trường chạy</legend>
+        <label>Phiên bản<select id="runtime-version"></select></label>
+        <label id="entry-field"><span id="entry-label"></span><input id="runtime-entry" required maxlength="128" autocapitalize="none" spellcheck="false"></label>
+        <label id="python-field">Trình chạy<select id="python-runner"><option value="uvicorn_asgi">Uvicorn (ASGI)</option><option value="gunicorn_wsgi">Gunicorn (WSGI)</option></select></label>
+        <label id="memory-field">Giới hạn RAM (MiB)<input id="runtime-memory" type="number" value="256" min="0" max="4294967295" step="1" required inputmode="numeric"><span class="hint">Nhập 0 để chạy không giới hạn RAM theo dịch vụ.</span></label>
+      </fieldset>
+      <fieldset id="port-fields" class="field-group" hidden disabled>
+        <legend>Kết nối ứng dụng</legend>
+        <label>Cổng nội bộ<input id="site-port" required type="number" min="1024" max="65535" step="1" inputmode="numeric" value="3000"></label>
+        <p id="port-hint" class="hint"></p>
+        <label id="websocket-field" class="check"><input id="websocket" type="checkbox" checked>Chuyển tiếp WebSocket</label>
+      </fieldset>
+      <label>Giao thức website<select id="site-ssl"><option value="none">HTTP</option><option value="lets_encrypt">HTTPS với Let’s Encrypt</option></select></label>
+      <p id="tls-hint" class="hint" hidden>Trỏ DNS của tên miền về VPS và mở cổng 80 để cấp chứng chỉ.</p>
+      </div>
+      <p id="create-notice" class="notice" role="status" hidden></p>
+      <div class="dialog-footer"><button type="button" class="button secondary" data-close>Đóng</button><button type="submit" id="create-submit" class="button primary">Tạo và triển khai</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="manage-dialog" aria-labelledby="manage-title">
+    <header class="dialog-heading"><h2 id="manage-title"></h2><button type="button" class="close" data-close aria-label="Đóng quản lý website">×</button></header>
+    <div class="manage-body">
+      <dl class="site-facts"><dt>Tên miền</dt><dd id="manage-host"></dd><dt>Loại website</dt><dd id="manage-runtime"></dd><dt>Trạng thái</dt><dd><span id="manage-state" class="state"></span></dd><dt>Thư mục gốc</dt><dd id="manage-root" class="mono"></dd></dl>
+      <p id="manage-message" class="site-message" hidden></p>
+      <p id="manage-operation" class="op-id" hidden></p>
+      <p id="control-hint" class="hint" hidden></p>
+      <div id="site-actions" class="site-actions" aria-label="Thao tác website" role="group">
+        <button type="button" class="button primary" data-action="redeploy">Triển khai lại</button><button type="button" class="button secondary" data-action="start">Khởi chạy</button><button type="button" class="button secondary" data-action="restart">Khởi động lại</button><button type="button" class="button danger" data-action="stop">Dừng</button>
+      </div>
+      <p id="manage-notice" class="notice" role="status" hidden></p>
+    </div>
+  </dialog>
+  <template id="site-row">
+    <li class="site-row"><div class="site-identity"><strong class="row-name"></strong><span class="row-host"></span></div><span class="row-runtime"></span><span class="row-state state"></span><button type="button" class="button secondary row-manage">Quản lý</button></li>
+  </template>
+</body>
+</html>

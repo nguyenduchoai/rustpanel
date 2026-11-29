@@ -1,0 +1,225 @@
+use chrono::{DateTime, Utc};
+use mpn_protocol::{local_site, SiteConfig, SslMode};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Action {
+    Create,
+    Redeploy,
+    Start,
+    Stop,
+    Restart,
+}
+
+impl Action {
+    pub(super) fn parse(s: &str) -> Option<Self> {
+        match s {
+            "redeploy" => Some(Self::Redeploy),
+            "start" => Some(Self::Start),
+            "stop" => Some(Self::Stop),
+            "restart" => Some(Self::Restart),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Progress {
+    Queued,
+    Offline,
+    Busy,
+    Waiting,
+    Interrupted,
+    Closed,
+    InvalidReceipt,
+    Running,
+    Stopped,
+    Failed,
+    HostConflict,
+    HealthFailed,
+    SourceFailed,
+    WorktreeChanged,
+    RuntimeFailed,
+}
+
+impl Progress {
+    pub(super) fn pending(self) -> bool {
+        matches!(
+            self,
+            Self::Queued | Self::Offline | Self::Busy | Self::Waiting
+        )
+    }
+
+    pub(super) fn unresolved(self) -> bool {
+        self.pending()
+            || matches!(
+                self,
+                Self::Interrupted | Self::Closed | Self::InvalidReceipt
+            )
+    }
+
+    pub(super) fn status(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Stopped => "stopped",
+            s if s.pending() => "pending",
+            s if s.unresolved() => "unknown",
+            _ => "failed",
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::Queued => "Đã lưu yêu cầu triển khai hoặc điều khiển site.",
+            Self::Offline => "Chưa kết nối được root helper. Panel sẽ kiểm tra lại.",
+            Self::Busy => "Root helper đang xử lý. Panel đang chờ biên nhận.",
+            Self::Waiting => "Đang chờ kết quả được root helper ghi nhận.",
+            Self::Interrupted => "Root helper bị ngắt khi thực hiện. Cần đối chiếu site và biên nhận trên VPS.",
+            Self::Closed => "Biên nhận đã đóng trước khi có kết quả. Cần đối chiếu trạng thái trên VPS.",
+            Self::InvalidReceipt => "Biên nhận thiếu kết quả phù hợp. Cần kiểm tra root helper và trạng thái site.",
+            Self::Running => "Root helper đã xác minh vhost và phản hồi HTTP của site.",
+            Self::Stopped => "Root helper đã xác nhận dừng site.",
+            Self::Failed => "Root helper thực hiện không thành công. Dùng mã thao tác để tra biên nhận trên VPS.",
+            Self::HostConflict => "Tên, tài khoản, vhost hoặc cổng đã được sử dụng trên VPS. Xem biên nhận để xác định mục bị trùng.",
+            Self::HealthFailed => "Site chưa vượt qua kiểm tra HTTP. Kiểm tra nội dung, dịch vụ ứng dụng và tên miền.",
+            Self::WorktreeChanged => "Mã nguồn trên VPS khác với nhánh triển khai. Kiểm tra thay đổi tại chỗ và lịch sử Git trước khi triển khai lại.",
+            Self::SourceFailed => "Không đồng bộ được mã nguồn. Kiểm tra URL kho Git, quyền đọc và nhánh đã chọn.",
+            Self::RuntimeFailed => "Không khởi chạy được runtime hoặc dịch vụ. Kiểm tra nhật ký trên VPS.",
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Operation {
+    pub id: Uuid,
+    pub request_key: Option<Uuid>,
+    pub action: Action,
+    pub claim: bool,
+    pub progress: Progress,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl Operation {
+    pub(super) fn new(action: Action, request_key: Option<Uuid>, claim: bool) -> Self {
+        // HTTP request keys belong to clients. Only the panel chooses IDs in the shared
+        // privileged receipt namespace, which may also contain unrelated Cloud operations.
+        Self {
+            id: Uuid::new_v4(),
+            request_key,
+            action,
+            claim,
+            progress: Progress::Queued,
+            updated_at: Utc::now(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Entry {
+    pub owner_id: Uuid,
+    pub config: SiteConfig,
+    pub operations: Vec<Operation>,
+}
+
+impl Entry {
+    pub(super) fn last(&self) -> &Operation {
+        self.operations
+            .last()
+            .expect("validated site always has a creation operation")
+    }
+
+    pub(super) fn deployed(&self) -> bool {
+        self.operations.iter().any(|o| {
+            matches!(o.action, Action::Create | Action::Redeploy) && o.progress == Progress::Running
+        })
+    }
+
+    pub(super) fn summary(&self, op: &Operation) -> SiteSummary {
+        SiteSummary {
+            name: self.config.name.clone(),
+            hostname: self.config.hostnames[0].clone(),
+            hostnames: self.config.hostnames.clone(),
+            runtime: self.config.runtime.kind_label(),
+            root_dir: self.config.root_dir.clone(),
+            ssl_mode: self.config.ssl_mode.clone(),
+            status: op.progress.status(),
+            message: op.progress.message(),
+            last_action: op.action,
+            operation_id: op.id,
+            updated_at: op.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SiteSummary {
+    pub name: String,
+    pub hostname: String,
+    pub hostnames: Vec<String>,
+    pub runtime: &'static str,
+    pub root_dir: String,
+    pub ssl_mode: SslMode,
+    pub status: &'static str,
+    pub message: &'static str,
+    last_action: Action,
+    pub operation_id: Uuid,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Registry {
+    pub version: u8,
+    pub installation_id: Uuid,
+    pub sites: BTreeMap<String, Entry>,
+}
+
+impl Registry {
+    pub(super) fn by_request(&self, key: Option<Uuid>) -> Option<(&Entry, &Operation)> {
+        let key = key?;
+        self.sites.values().find_map(|site| {
+            site.operations
+                .iter()
+                .find(|op| op.request_key == Some(key))
+                .map(|op| (site, op))
+        })
+    }
+
+    pub(super) fn valid(&self, installation: Uuid) -> bool {
+        if self.version != 1 || self.installation_id != installation {
+            return false;
+        }
+        let (mut owners, mut hosts, mut ports) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        let (mut operations, mut requests) = (BTreeSet::new(), BTreeSet::new());
+        self.sites.iter().all(|(name, entry)| {
+            let site = &entry.config;
+            name == &site.name
+                && local_site::validate(site).is_ok()
+                && !entry.owner_id.is_nil()
+                && owners.insert(entry.owner_id)
+                && site.hostnames.iter().all(|h| hosts.insert(h))
+                && local_site::service_port(site).is_none_or(|p| ports.insert(p))
+                && !entry.operations.is_empty()
+                && entry.operations.iter().enumerate().all(|(n, op)| {
+                    (op.action == Action::Create) == (n == 0)
+                        && (!op.claim || matches!(op.action, Action::Create | Action::Redeploy))
+                        && (op.action != Action::Create || op.claim)
+                        && !op.id.is_nil()
+                        && operations.insert(op.id)
+                        && op
+                            .request_key
+                            .is_none_or(|k| !k.is_nil() && requests.insert(k))
+                        && (n + 1 == entry.operations.len() || !op.progress.unresolved())
+                        && (op.progress != Progress::Stopped || op.action == Action::Stop)
+                        && (op.progress != Progress::Running || op.action != Action::Stop)
+                })
+        })
+    }
+}

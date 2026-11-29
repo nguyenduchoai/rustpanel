@@ -12,6 +12,7 @@
 
 set -eu
 
+INSTALL_MODE="${MPN_INSTALL_MODE:-cloud}"
 CLOUD_HTTP="${MPN_CLOUD_HTTP:-}"
 CLOUD_WS="${MPN_CLOUD_WS:-}"
 NODE_ID="${MPN_NODE_ID:-}"
@@ -33,10 +34,14 @@ warn() { echo "[CẢNH BÁO] $*" >&2; }
 die() { echo "[LỖI] $*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "Cần quyền root để cài đặt XGO Panel Rust Agent."
+case "$INSTALL_MODE" in local|cloud) ;; *) die "MPN_INSTALL_MODE không hợp lệ";; esac
+[ "${#AGENT_SHA256}" -eq 64 ] || die "Thiếu SHA-256 của binary Agent"
+case "$SSH_PORT" in ''|*[!0-9]*) die "MPN_SSH_PORT không hợp lệ";; esac
+if [ "$INSTALL_MODE" = local ]; then
+  [ -f "${MPN_LOCAL_AGENT_BIN:-}" ] || die "Thiếu binary Agent cục bộ"
+else
 [ -n "$NODE_ID" ] || die "Thiếu MPN_NODE_ID"
 [ "${#ENROLL_TOKEN}" -ge 32 ] || die "Thiếu hoặc sai MPN_ENROLL_TOKEN"
-[ "${#AGENT_SHA256}" -eq 64 ] || die "Thiếu MPN_AGENT_SHA256 (bắt buộc kiểm tra toàn vẹn binary)"
-case "$SSH_PORT" in ''|*[!0-9]*) die "MPN_SSH_PORT không hợp lệ";; esac
 case "$CLOUD_HTTP" in
   https://*) ;;
   http://*) [ "$ALLOW_INSECURE" = "1" ] || die "Từ chối tải Agent qua HTTP không mã hoá";;
@@ -47,6 +52,7 @@ case "$CLOUD_WS" in
   ws://*) [ "$ALLOW_INSECURE" = "1" ] || die "Từ chối Reverse Tunnel không mã hoá (ws://)";;
   *) die "MPN_CLOUD_WS không hợp lệ";;
 esac
+fi
 
 # ---------------------------------------------------------------------------
 log "[1/10] Kiểm tra hệ điều hành & trình quản lý gói..."
@@ -170,10 +176,12 @@ install -d -m 0755 /etc/nginx/xgo-waf /etc/nginx/xgo-snippets /usr/local/lib/xgo
 touch /var/log/mpn/sites/_xgo/access.log /var/log/mpn/sites/_xgo/error.log
 
 # ---------------------------------------------------------------------------
-log "[5/10] Tải mpn-agent (${ARCH}) từ Cloud & kiểm tra SHA-256..."
+log "[5/10] Cài mpn-agent (${ARCH}) & kiểm tra SHA-256..."
 TMP_BIN="$(mktemp)"
 BIN_URL="${CLOUD_HTTP}/api/agent/binary?arch=${NORM_ARCH}"
-if [ "$ALLOW_INSECURE" = "1" ]; then
+if [ "$INSTALL_MODE" = local ]; then
+  cp "$MPN_LOCAL_AGENT_BIN" "$TMP_BIN"
+elif [ "$ALLOW_INSECURE" = "1" ]; then
   curl -fsSL "$BIN_URL" -o "$TMP_BIN" || die "Không tải được binary agent"
 else
   curl -fsSL --proto '=https' --tlsv1.2 "$BIN_URL" -o "$TMP_BIN" || die "Không tải được binary agent qua HTTPS"
@@ -183,7 +191,23 @@ if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
   rm -f "$TMP_BIN"
   die "SHA-256 của binary KHÔNG KHỚP cho ${NORM_ARCH} (mong đợi ${EXPECTED_SHA}, nhận ${ACTUAL_SHA}) — huỷ cài đặt"
 fi
-install -m 0755 -o root -g root "$TMP_BIN" /usr/local/bin/mpn-agent
+install_binary() {
+  stage_bin=$(mktemp "${1}.XXXXXX")
+  install -m 0755 -o root -g root "$TMP_BIN" "$stage_bin"
+  mv -f "$stage_bin" "$1"
+}
+if [ "$INSTALL_MODE" = local ]; then
+  install -d -m 0755 /usr/local/lib/rustpanel /etc/systemd/system/mpn-root.service.d
+  install_binary /usr/local/lib/rustpanel/mpn-agent
+  cat >/etc/systemd/system/mpn-root.service.d/30-rustpanel-local.conf <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=/usr/local/lib/rustpanel/mpn-agent root
+UNIT
+fi
+if [ "$INSTALL_MODE" = cloud ] || [ ! -s /etc/mpn/agent.env ] || [ ! -x /usr/local/bin/mpn-agent ]; then
+  install_binary /usr/local/bin/mpn-agent
+fi
 rm -f "$TMP_BIN"
 echo "    SHA-256 hợp lệ: ${ACTUAL_SHA}"
 
@@ -507,8 +531,9 @@ if [ "$HARDEN_SSH" = "1" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-log "Thiết lập dịch vụ systemd: mpn-root (root) + mpn-agent (user mpn-agent)..."
+log "Thiết lập dịch vụ systemd (${INSTALL_MODE})..."
 umask 077
+if [ "$INSTALL_MODE" = cloud ]; then
 cat >/etc/mpn/agent.env <<EOF
 MPN_CLOUD_WS=${CLOUD_WS}
 MPN_NODE_ID=${NODE_ID}
@@ -519,6 +544,7 @@ EOF
 if [ "$ALLOW_INSECURE" = "1" ]; then echo "MPN_ALLOW_INSECURE_WS=1" >>/etc/mpn/agent.env; fi
 chown root:mpn /etc/mpn/agent.env
 chmod 0640 /etc/mpn/agent.env
+fi
 cat >/etc/mpn/root.env <<EOF
 MPN_ROOT_SOCKET=/run/mpn/root.sock
 MPN_APPLY_SYSTEM=1
@@ -547,6 +573,7 @@ RestartSec=2
 WantedBy=multi-user.target
 EOF
 
+if [ "$INSTALL_MODE" = cloud ]; then
 cat >/etc/systemd/system/mpn-agent.service <<'EOF'
 [Unit]
 Description=XGO Panel Rust Outbound Reverse Tunnel Agent (Zero Open Port, user mpn-agent)
@@ -579,12 +606,15 @@ ReadWritePaths=/var/lib/mpn/agent
 [Install]
 WantedBy=multi-user.target
 EOF
+fi
 
 systemctl daemon-reload
 systemctl enable --now nginx >/dev/null 2>&1 || true
-systemctl enable mpn-root mpn-agent >/dev/null 2>&1
+systemctl enable mpn-root >/dev/null 2>&1
 systemctl restart mpn-root
-sleep 1
-systemctl restart mpn-agent
-
-echo "MPN_DOCKER_AGENT_INSTALLED node_id=${NODE_ID} firewall=${FW_BACKEND} fail2ban=${F2B_STATUS} antivirus=${AV_STATUS} waf=${WAF_STATUS}"
+if [ "$INSTALL_MODE" = cloud ]; then
+  systemctl enable mpn-agent >/dev/null 2>&1
+  sleep 1
+  systemctl restart mpn-agent
+  echo "MPN_DOCKER_AGENT_INSTALLED node_id=${NODE_ID} firewall=${FW_BACKEND} fail2ban=${F2B_STATUS} antivirus=${AV_STATUS} waf=${WAF_STATUS}"
+fi

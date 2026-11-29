@@ -19,6 +19,12 @@ pub enum RootRequest {
         operation_id: uuid::Uuid,
         command: Box<RootRequest>,
     },
+    /// A local panel can only mutate sites it registered under this durable ownership ID.
+    LocalSiteCommand {
+        owner_id: uuid::Uuid,
+        create: bool,
+        command: Box<RootRequest>,
+    },
     CloseOperation {
         operation_id: uuid::Uuid,
     },

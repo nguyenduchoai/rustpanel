@@ -1,0 +1,209 @@
+use super::{
+    records::{Action, Operation, Progress},
+    SiteError, SiteManager,
+};
+use chrono::Utc;
+use mpn_agent::root_client::call_root;
+use mpn_protocol::{RootRequest, RootResponse, ServiceAction, SiteConfig};
+use std::{collections::BTreeSet, sync::Mutex, time::Duration};
+use uuid::Uuid;
+
+const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+// A deploy can run for minutes. Disconnecting this client does not cancel the helper's
+// journaled operation. Later polls consult the receipt and never manufacture a fresh UUID.
+const DISPATCH_TIMEOUT: Duration = Duration::from_millis(1500);
+
+struct Active<'a> {
+    set: &'a Mutex<BTreeSet<Uuid>>,
+    id: Uuid,
+}
+
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut set) = self.set.lock() {
+            set.remove(&self.id);
+        }
+    }
+}
+
+enum Receipt {
+    Absent,
+    Observed(Progress),
+}
+
+impl SiteManager {
+    pub(super) async fn drive(&self, name: &str, id: Uuid) -> Result<(), SiteError> {
+        if !self
+            .active
+            .lock()
+            .map_err(|_| SiteError::new(503, "Không khóa được thao tác site."))?
+            .insert(id)
+        {
+            return Ok(());
+        }
+        // Also releases on cancellation when the request disconnects.
+        let _active = Active {
+            set: &self.active,
+            id,
+        };
+        let work = self.store.read(|state| {
+            let entry = state.sites.get(name).ok_or_else(SiteError::missing)?;
+            let op = entry.last();
+            Ok((op.id == id && op.progress.unresolved())
+                .then(|| (op.clone(), entry.owner_id, entry.config.clone())))
+        })?;
+        let Some((op, owner, site)) = work else {
+            return Ok(());
+        };
+        let outcome = match self.query(&op).await {
+            Receipt::Observed(state) => state,
+            Receipt::Absent if !op.progress.pending() => return Ok(()),
+            Receipt::Absent if self.protects_panel(&site) => Progress::HostConflict,
+            Receipt::Absent => {
+                self.record(name, id, Progress::Waiting)?;
+                let request = site_request(&op, owner, site);
+                // Only the durable receipt can establish the terminal outcome. Socket errors,
+                // late writes and missing reply frames are all followed by the same query.
+                let _ = call_root(&self.root_socket, &request, DISPATCH_TIMEOUT).await;
+                match self.query(&op).await {
+                    Receipt::Absent => Progress::Waiting,
+                    Receipt::Observed(state) => state,
+                }
+            }
+        };
+        // Closed/interrupted/malformed receipts fence this mutation. A later unavailable
+        // helper or unrelated busy operation must never make it eligible for another dispatch.
+        if op.progress.pending() || !outcome.pending() {
+            self.record(name, id, outcome)?;
+        }
+        Ok(())
+    }
+
+    fn record(&self, name: &str, id: Uuid, progress: Progress) -> Result<(), SiteError> {
+        self.store.update(|state| {
+            let entry = state.sites.get_mut(name).ok_or_else(SiteError::missing)?;
+            let op = entry.operations.last_mut().ok_or_else(SiteError::missing)?;
+            if op.id != id || op.progress == progress || !op.progress.unresolved() {
+                return Ok(((), false));
+            }
+            op.progress = progress;
+            op.updated_at = Utc::now();
+            Ok(((), true))
+        })
+    }
+
+    async fn query(&self, op: &Operation) -> Receipt {
+        let req = RootRequest::QueryOperation {
+            operation_id: op.id,
+        };
+        match call_root(&self.root_socket, &req, QUERY_TIMEOUT).await {
+            Ok(response) if response.ok => decode(&response, op.action),
+            Ok(response)
+                if response
+                    .data
+                    .as_ref()
+                    .and_then(|v| v["operation_uncertain"].as_bool())
+                    == Some(true) =>
+            {
+                Receipt::Observed(Progress::Interrupted)
+            }
+            _ => Receipt::Observed(Progress::Offline),
+        }
+    }
+}
+
+fn site_request(op: &Operation, owner_id: Uuid, site: SiteConfig) -> RootRequest {
+    let command = match op.action {
+        Action::Create | Action::Redeploy => RootRequest::DeploySite {
+            site,
+            dotenv_content: None,
+            dotenv_expected_sha256: None,
+        },
+        action => RootRequest::ControlSiteService {
+            site,
+            action: match action {
+                Action::Start => ServiceAction::Start,
+                Action::Stop => ServiceAction::Stop,
+                Action::Restart => ServiceAction::Restart,
+                _ => unreachable!(),
+            },
+        },
+    };
+    RootRequest::SiteOperation {
+        operation_id: op.id,
+        command: Box::new(RootRequest::LocalSiteCommand {
+            owner_id,
+            create: op.claim,
+            command: Box::new(command),
+        }),
+    }
+}
+
+fn decode(response: &RootResponse, action: Action) -> Receipt {
+    let data = response.data.as_ref();
+    let state = match data.and_then(|v| v["status"].as_str()) {
+        Some("absent") => return Receipt::Absent,
+        Some("in_progress") => Progress::Busy,
+        Some("interrupted") => Progress::Interrupted,
+        Some("closed") => Progress::Closed,
+        Some("completed") => {
+            let result = &data.expect("status came from data")["result"];
+            if result["data"]["operation_uncertain"].as_bool() == Some(true) {
+                Progress::Interrupted
+            } else {
+                match (
+                    result["success"].as_bool(),
+                    result["data"]["site_health"].as_str(),
+                ) {
+                    (Some(false), _) => classify_failure(result["message"].as_str().unwrap_or("")),
+                    (Some(true), Some("stopped")) if action == Action::Stop => Progress::Stopped,
+                    (Some(true), Some("running")) if action != Action::Stop => Progress::Running,
+                    _ => Progress::InvalidReceipt,
+                }
+            }
+        }
+        _ => Progress::InvalidReceipt,
+    };
+    Receipt::Observed(state)
+}
+
+fn classify_failure(full_message: &str) -> Progress {
+    // Build tools and remote repositories can place credentials in stderr. Detailed results
+    // stay in the existing root-only receipt, addressable by the operation ID in the UI.
+    let m = full_message.to_ascii_lowercase();
+    if m.contains("local git changes")
+        || m.contains("git remote has changed")
+        || m.contains("deployment branch have diverged")
+        || m.contains("overwritten by merge")
+    {
+        Progress::WorktreeChanged
+    } else if [
+        "already",
+        "conflict",
+        "in use",
+        "occupied",
+        "another site",
+        "owned",
+        "ownership",
+        "claim",
+        "reserved",
+        "refusing to adopt",
+    ]
+    .iter()
+    .any(|s| m.contains(s))
+    {
+        Progress::HostConflict
+    } else if m.contains("expected route matched") || m.contains("health check") {
+        Progress::HealthFailed
+    } else if m.contains("git clone")
+        || m.contains("repository")
+        || m.contains("git fetch")
+        || m.contains("git reset")
+    {
+        Progress::SourceFailed
+    } else if m.contains("systemctl") || m.contains("runtime") {
+        Progress::RuntimeFailed
+    } else {
+        Progress::Failed
+    }
+}

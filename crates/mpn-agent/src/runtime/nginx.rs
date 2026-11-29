@@ -138,7 +138,7 @@ pub fn render_nginx_vhost(site: &SiteConfig) -> Result<String, ValidationError> 
         "server {{\n\
          {listen_directives}\n\
          \x20   server_name {server_names};\n\
-         \x20   root {root_dir}{public_suffix};\n\n\
+         \x20   root {root_dir}{public_suffix};\n    disable_symlinks if_not_owner from=$document_root;\n\n\
          \x20   access_log /var/log/mpn/sites/{name}/access.log;\n\
          \x20   error_log /var/log/mpn/sites/{name}/error.log warn;\n\n\
          \x20   add_header X-MPN-Route {route_marker} always;\n\

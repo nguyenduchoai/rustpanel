@@ -211,6 +211,7 @@ pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
             let _guard = exec_lock.lock().unwrap_or_else(|p| p.into_inner());
             apply_site_command(&command)
         }
+        RootRequest::LocalSiteCommand { .. } => RootResponse::err("Local site changes require an operation receipt"),
         RootRequest::Docker { op } => {
             let mutating = !matches!(
                 op,
@@ -306,6 +307,15 @@ pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
 
 fn apply_site_command(cmd: &RootRequest) -> RootResponse {
     let result = (|| -> Result<RootResponse, String> {
+        let (cmd, local) = match cmd {
+            RootRequest::LocalSiteCommand { owner_id, create, command } => {
+                if !matches!(command.as_ref(), RootRequest::DeploySite { dotenv_content: None, dotenv_expected_sha256: None, .. } | RootRequest::ControlSiteService { .. }) {
+                    return Err("Unsupported local site command".into());
+                }
+                (command.as_ref(), Some((*owner_id, *create)))
+            }
+            _ => (cmd, None),
+        };
         let site = match cmd {
             RootRequest::DeploySite { site, .. }
             | RootRequest::RemoveSite { site, .. }
@@ -321,7 +331,9 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
                 "Live root helper required; dry-run cannot acknowledge a site mutation".into(),
             );
         }
-        crate::site_binding::authorize(site, matches!(cmd, RootRequest::DeploySite { .. }))?;
+        let deploy = matches!(cmd, RootRequest::DeploySite { .. });
+        crate::local_ownership::authorize(site, local, deploy)?;
+        crate::site_binding::authorize(site, deploy)?;
         let (msg, data) = match cmd {
             RootRequest::DeploySite {
                 dotenv_content,
@@ -334,6 +346,7 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
                     dotenv_content
                         .as_deref()
                         .map(|c| (site, c, dotenv_expected_sha256.as_deref())),
+                    local.is_some(),
                 )?;
                 (
                     "Site deployed and verified".into(),

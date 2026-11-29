@@ -496,12 +496,13 @@ pub fn execute_plan_transactional(
         return Ok(logs);
     }
 
-    execute_site_plan(plan, None)
+    execute_site_plan(plan, None, false)
 }
 
 pub(crate) fn execute_site_plan(
     plan: &ExecutionPlan,
     dotenv: Option<(&SiteConfig, &str, Option<&str>)>,
+    preserve_git_worktree: bool,
 ) -> Result<Vec<String>, String> {
     let mut logs = Vec::new();
     let mut snapshot = TransactionalFileSnapshot::new();
@@ -549,7 +550,7 @@ pub(crate) fn execute_site_plan(
                 let enabled = run_cmd_checked("systemctl", &["is-enabled", unit_name]).is_ok();
                 units.push((unit_name, enabled, active));
             }
-            execute_step(step, &mut snapshot)
+            execute_step(step, &mut snapshot, preserve_git_worktree)
         })();
         match step_res {
             Ok(msg) => logs.push(msg),
@@ -639,6 +640,7 @@ pub(crate) fn execute_site_plan(
 fn execute_step(
     step: &PlanStep,
     snapshot: &mut TransactionalFileSnapshot,
+    preserve_git_worktree: bool,
 ) -> Result<String, String> {
     match step {
         PlanStep::EnsureSystemUser { username, home_dir } => {
@@ -673,26 +675,16 @@ fn execute_step(
         } => {
             let git_dir = format!("{}/.git", root_dir);
             if Path::new(&git_dir).exists() {
-                run_as_owner_checked(
-                    owner,
-                    root_dir,
-                    "git",
-                    &["-C", root_dir, "fetch", "origin", "--", branch],
-                    &[],
-                )?;
-                run_as_owner_checked(
-                    owner,
-                    root_dir,
-                    "git",
-                    &[
-                        "-C",
-                        root_dir,
-                        "reset",
-                        "--hard",
-                        &format!("origin/{}", branch),
-                    ],
-                    &[],
-                )?;
+                if preserve_git_worktree {
+                    local_git_update::fast_forward(owner, root_dir, repo_url, branch)?;
+                } else {
+                    run_as_owner_checked(
+                        owner, root_dir, "git", &["-C", root_dir, "fetch", "origin", "--", branch], &[],
+                    )?;
+                    run_as_owner_checked(
+                        owner, root_dir, "git", &["-C", root_dir, "reset", "--hard", &format!("origin/{}", branch)], &[],
+                    )?;
+                }
                 Ok(format!(
                     "Đã cập nhật Codebase từ Git ({} nhánh {})",
                     repo_url, branch
@@ -1446,6 +1438,9 @@ fn run_as_owner_checked(
         ))
     }
 }
+
+#[path = "executor/local-git-update.rs"]
+mod local_git_update;
 
 #[cfg(test)]
 #[path = "executor/native-build-tests.rs"]

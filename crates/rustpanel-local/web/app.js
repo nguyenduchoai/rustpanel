@@ -1,0 +1,547 @@
+"use strict";
+
+const byId = (id) => document.getElementById(id);
+const number = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 });
+const clock = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const createDialog = byId("create-dialog");
+const manageDialog = byId("manage-dialog");
+const runtimes = {
+  static: { label: "Website tĩnh", source: "Đặt index.html hoặc index.htm tại thư mục gốc của nhánh này." },
+  proxy: { label: "Reverse proxy" },
+  php: { label: "PHP", versions: ["8.3", "8.4", "8.5", "8.2", "8.1", "8.0", "7.4", "7.3", "7.2", "7.1", "7.0"], source: "Đặt index.php tại thư mục gốc. PHP-FPM phục vụ website trên VPS." },
+  node: { label: "Node.js", versions: ["22", "24", "20", "18"], entry: "Tệp chạy Node.js", example: "server.js", source: "RustPanel dùng npm để cài các gói trong package.json." },
+  python: { label: "Python", versions: ["3.12", "3.13", "3.11", "3.10", "3.9"], entry: "Module và tên ứng dụng", example: "main:app", source: "RustPanel tạo môi trường ảo và cài thư viện cho ứng dụng Python." },
+  go: { label: "Go", versions: ["1.24", "1.23", "1.22", "1.21"], entry: "Package để biên dịch", example: ".", source: "RustPanel biên dịch mã nguồn Go trong kho Git trên VPS." },
+  rust: { label: "Rust", versions: ["stable", "1.90", "1.89", "1.88"], entry: "Tên binary trong Cargo.toml", example: "", source: "RustPanel chạy Cargo để biên dịch binary ở chế độ release trên VPS." },
+};
+const states = {
+  pending: ["Đang xử lý", "busy"], running: ["Đã khởi chạy", "good"], stopped: ["Đã dừng", "neutral"],
+  failed: ["Thao tác lỗi", "bad"], unknown: ["Chưa xác định", "neutral"],
+};
+const actions = { create: "Tạo website", redeploy: "Triển khai lại", start: "Khởi chạy", stop: "Dừng", restart: "Khởi động lại" };
+const sites = new Map();
+const rows = new Map();
+const busySites = new Set();
+const retryKeys = new Map();
+let session = null;
+let refreshTask = null;
+let overviewRevision = 0;
+let lastRefresh = 0;
+let creating = false;
+let selected = null;
+let haveOverview = false;
+
+function notice(id, message = "", error = false) {
+  const el = byId(id);
+  el.textContent = message;
+  el.classList.toggle("error", error);
+  el.hidden = !message;
+}
+
+function errorWithStatus(message, status) {
+  return Object.assign(new Error(message), { status });
+}
+
+async function request(path, { body, active, key } = {}) {
+  const headers = { Accept: "application/json" };
+  const options = { headers, cache: "no-store", mode: "same-origin", credentials: "same-origin" };
+  if (body !== undefined) {
+    options.method = "POST";
+    options.body = JSON.stringify(body);
+    headers["Content-Type"] = "application/json";
+    if (active) headers["X-RustPanel-CSRF"] = active.csrf;
+    if (key) headers["Idempotency-Key"] = key;
+  }
+  let response;
+  try {
+    response = await fetch("/panel/api/" + path, options);
+  } catch {
+    throw errorWithStatus("Không kết nối được với VPS. Hãy kiểm tra kết nối và thử lại.", 0);
+  }
+  if (response.status === 204) return null;
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    if (response.status === 401 && active && active === session) {
+      showLogin("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+    }
+    const message = typeof data?.error === "string" ? data.error : "Máy chủ trả về HTTP " + response.status + ".";
+    throw errorWithStatus(message, response.status);
+  }
+  if (!data || typeof data !== "object") throw errorWithStatus("VPS trả về dữ liệu không hợp lệ.", 502);
+  return data;
+}
+
+// A lost response may follow a successful write. A retry of that same request keeps its key.
+async function writeSite(path, body, active) {
+  const fingerprint = JSON.stringify([path, body]);
+  if (!retryKeys.has(fingerprint)) retryKeys.set(fingerprint, crypto.randomUUID());
+  try {
+    const summary = await request(path, { body, active, key: retryKeys.get(fingerprint) });
+    if (typeof summary?.name !== "string") throw errorWithStatus("Chưa xác nhận được kết quả từ VPS. Hãy thử gửi lại.", 502);
+    if (session === active) retryKeys.delete(fingerprint);
+    return summary;
+  } catch (error) {
+    if (session === active && error.status >= 400 && error.status < 500 && error.status !== 408) {
+      retryKeys.delete(fingerprint);
+    }
+    throw error;
+  }
+}
+
+function showLogin(message = "") {
+  const previousUsername = message ? session?.username || "" : "";
+  session = null;
+  refreshTask = null;
+  selected = null;
+  creating = false;
+  haveOverview = false;
+  for (const dialog of [createDialog, manageDialog]) if (dialog.open) dialog.close();
+  sites.clear(); rows.clear(); busySites.clear(); retryKeys.clear();
+  byId("site-list").replaceChildren();
+  resetCreate();
+  byId("new-site").disabled = false;
+  byId("create-submit").disabled = false;
+  byId("create-fields").inert = false;
+  byId("site-search").value = "";
+  byId("login-form").reset();
+  byId("username").value = previousUsername;
+  showPassword(false);
+  byId("connecting").hidden = true;
+  byId("dashboard").hidden = true;
+  byId("login-view").hidden = false;
+  notice("login-error", message, true);
+  byId(previousUsername ? "password" : "username").focus();
+}
+
+function showPassword(visible) {
+  byId("password").type = visible ? "text" : "password";
+  byId("toggle-password").textContent = visible ? "Ẩn" : "Hiện";
+  byId("toggle-password").setAttribute("aria-label", visible ? "Ẩn mật khẩu" : "Hiện mật khẩu");
+  byId("toggle-password").setAttribute("aria-pressed", String(visible));
+}
+
+function enterDashboard(credentials) {
+  if (typeof credentials?.username !== "string" || typeof credentials.csrf !== "string" || !credentials.csrf) {
+    throw errorWithStatus("VPS trả về phiên đăng nhập không hợp lệ.", 502);
+  }
+  session = credentials;
+  byId("password").value = "";
+  byId("account-name").textContent = session.username;
+  byId("connecting").hidden = true;
+  byId("login-view").hidden = true;
+  byId("dashboard").hidden = false;
+  notice("dashboard-status"); notice("dashboard-error");
+  byId("updated-at").textContent = "";
+  renderTelemetry({}, null);
+  renderSites();
+  byId("overview-title").focus({ preventScroll: true });
+  refresh();
+}
+
+async function checkSession() {
+  byId("retry-session").hidden = true;
+  byId("connection-message").textContent = "Đang kết nối với VPS…";
+  try {
+    enterDashboard(await request("session"));
+  } catch (error) {
+    if (error.status === 401) return showLogin();
+    byId("connection-message").textContent = error.message;
+    byId("retry-session").hidden = false;
+  }
+}
+
+byId("login-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = byId("login-submit");
+  if (button.disabled) return;
+  notice("login-error");
+  button.disabled = true;
+  button.textContent = "Đang đăng nhập…";
+  try {
+    const body = { username: byId("username").value.trim(), password: byId("password").value };
+    enterDashboard(await request("login", { body }));
+  } catch (error) {
+    notice("login-error", error.status === 401 ? "Tên đăng nhập hoặc mật khẩu chưa đúng." : error.message, true);
+    if (error.status === 401) { byId("password").focus(); byId("password").select(); }
+  } finally {
+    button.disabled = false;
+    button.textContent = "Đăng nhập";
+  }
+});
+
+byId("logout").addEventListener("click", async () => {
+  const active = session;
+  byId("logout").disabled = true;
+  try {
+    await request("logout", { body: {}, active });
+    if (session === active) showLogin();
+  } catch (error) {
+    if (session === active) notice("dashboard-error", error.message, true);
+  } finally { byId("logout").disabled = false; }
+});
+
+const validNumber = (value) => Number.isFinite(value) && value >= 0;
+const percent = (value) => number.format(value) + " %";
+const memory = (mb) => mb < 1024 ? number.format(mb) + " MiB" : number.format(mb / 1024) + " GiB";
+const disk = (gb) => number.format(gb) + " GiB";
+
+function meter(name, value, detail, percentage) {
+  byId(name + "-value").textContent = value;
+  byId(name + "-detail").textContent = detail;
+  const el = byId(name + "-meter");
+  el.hidden = !validNumber(percentage);
+  if (!el.hidden) el.value = Math.min(100, percentage);
+}
+
+function capacity(name, used, total, format) {
+  if (!validNumber(used) || !validNumber(total) || total === 0) return meter(name, "—", "Chưa có số liệu");
+  const ratio = used / total * 100;
+  meter(name, format(used), "Trên " + format(total) + " · " + percent(ratio) + " đã dùng", ratio);
+}
+
+function renderTelemetry(data, helperOnline) {
+  const state = byId("helper-state");
+  state.dataset.tone = helperOnline === true ? "good" : helperOnline === false ? "bad" : "neutral";
+  state.textContent = helperOnline === true ? "Dịch vụ điều khiển đã kết nối" : helperOnline === false ? "Dịch vụ điều khiển ngoại tuyến" : "Đang kết nối";
+  const cpu = data.cpu_usage_percent;
+  const load = data.load_avg_1m;
+  meter("cpu", validNumber(cpu) ? percent(cpu) : "—", validNumber(load) ? "Tải trung bình 1 phút · " + number.format(load) : "Chưa có số liệu tải", cpu);
+  capacity("ram", data.ram_used_mb, data.ram_total_mb, memory);
+  capacity("disk", data.disk_used_gb, data.disk_total_gb, disk);
+  const os = [data.os_distro, data.arch].filter(Boolean).join(" / ");
+  const seconds = data.uptime_seconds;
+  let uptime = "";
+  if (validNumber(seconds)) {
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor(seconds % 86400 / 3600);
+    const minutes = Math.floor(seconds % 3600 / 60);
+    uptime = "Đã chạy " + (days ? days + " ngày " + hours + " giờ" : hours ? hours + " giờ " + minutes + " phút" : minutes + " phút");
+  }
+  byId("os-fact").textContent = os;
+  byId("uptime-fact").textContent = uptime;
+  byId("machine-facts").hidden = !os && !uptime;
+}
+
+function refresh() {
+  const active = session;
+  if (!active || refreshTask) return refreshTask;
+  const revision = overviewRevision;
+  lastRefresh = Date.now();
+  byId("refresh").setAttribute("aria-disabled", "true");
+  byId("refresh").textContent = "Đang tải…";
+  refreshTask = (async () => {
+    try {
+      const overview = await request("overview", { active });
+      if (session !== active || overviewRevision !== revision) return;
+      if (!Array.isArray(overview.sites)) throw new Error("VPS trả về danh sách website không hợp lệ.");
+      const data = overview.telemetry || {};
+      renderTelemetry(data, overview.helper_online);
+      const stamp = data.timestamp && new Date(data.timestamp);
+      byId("updated-at").textContent = stamp && Number.isFinite(stamp.getTime()) ? "Cập nhật lúc " + clock.format(stamp) : "";
+      sites.clear();
+      for (const site of overview.sites) if (typeof site.name === "string") sites.set(site.name, site);
+      haveOverview = true;
+      renderSites();
+      updateDetails();
+      notice("dashboard-error");
+    } catch (error) {
+      if (session === active && overviewRevision === revision) {
+        notice("dashboard-error", "Chưa cập nhật được tổng quan. " + error.message, true);
+        if (!haveOverview) byId("empty-title").textContent = "Chưa tải được danh sách website.";
+      }
+    } finally {
+      if (session === active) {
+        refreshTask = null;
+        byId("refresh").removeAttribute("aria-disabled");
+        byId("refresh").textContent = "Làm mới";
+      }
+    }
+  })();
+  return refreshTask;
+}
+
+function validHost(host) {
+  return typeof host === "string" && host.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host);
+}
+
+function renderHost(element, site) {
+  const key = site.hostname + "/" + site.ssl_mode;
+  if (element.dataset.hostKey === key) return;
+  element.dataset.hostKey = key;
+  element.textContent = site.hostname || "—";
+  if (!validHost(site.hostname) || !["none", "lets_encrypt", "custom"].includes(site.ssl_mode)) return;
+  const link = document.createElement("a");
+  link.href = (site.ssl_mode === "none" ? "http://" : "https://") + site.hostname + "/";
+  link.textContent = site.hostname;
+  link.title = "Mở website trong thẻ mới";
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  element.replaceChildren(link);
+}
+
+function setState(element, status) {
+  const [label, tone] = Object.hasOwn(states, status) ? states[status] : states.unknown;
+  element.textContent = label;
+  element.dataset.tone = tone;
+}
+
+function runtimeLabel(kind) {
+  return Object.hasOwn(runtimes, kind) ? runtimes[kind].label : "Chưa xác định";
+}
+
+// Keep focused links and controls in place when polling updates a row.
+function renderSites() {
+  const query = byId("site-search").value.trim().toLowerCase();
+  let visible = 0;
+  for (const [name, row] of rows) {
+    if (!sites.has(name)) { row.remove(); rows.delete(name); }
+  }
+  for (const site of sites.values()) {
+    let row = rows.get(site.name);
+    if (!row) {
+      row = byId("site-row").content.firstElementChild.cloneNode(true);
+      row.querySelector(".row-name").textContent = site.name;
+      const manage = row.querySelector(".row-manage");
+      manage.setAttribute("aria-label", "Quản lý " + site.name);
+      manage.addEventListener("click", () => openDetails(site.name));
+      rows.set(site.name, row);
+      byId("site-list").append(row);
+    }
+    renderHost(row.querySelector(".row-host"), site);
+    row.querySelector(".row-runtime").textContent = runtimeLabel(site.runtime);
+    setState(row.querySelector(".row-state"), site.status);
+    row.hidden = !(site.name + " " + (site.hostname || "")).toLowerCase().includes(query);
+    if (!row.hidden) visible++;
+  }
+  byId("site-count").textContent = haveOverview ? "(" + sites.size + ")" : "";
+  byId("site-search-wrap").hidden = !sites.size;
+  byId("site-columns").hidden = !visible;
+  byId("site-empty").hidden = visible > 0;
+  byId("empty-title").textContent = !haveOverview ? "Đang tải website…" : sites.size ? "Không tìm thấy website." : "Chưa có website";
+  byId("empty-detail").textContent = !haveOverview ? "" : sites.size ? "Thử tìm bằng tên hoặc tên miền khác." : "Tạo website từ kho Git hoặc kết nối tới ứng dụng đang chạy trên VPS.";
+}
+
+function openDetails(name) {
+  selected = name;
+  notice("manage-notice");
+  updateDetails();
+  manageDialog.showModal();
+}
+
+function updateDetails() {
+  if (!selected) return;
+  const site = sites.get(selected);
+  if (!site) { if (manageDialog.open) manageDialog.close(); selected = null; return; }
+  byId("manage-title").textContent = site.name;
+  renderHost(byId("manage-host"), site);
+  byId("manage-runtime").textContent = runtimeLabel(site.runtime);
+  byId("manage-root").textContent = site.root_dir || "—";
+  setState(byId("manage-state"), site.status);
+  const actionLabel = Object.hasOwn(actions, site.last_action) ? actions[site.last_action] : "";
+  const message = [actionLabel, site.message].filter(Boolean).join(" · ");
+  byId("manage-message").textContent = message;
+  byId("manage-message").hidden = !message;
+  byId("manage-operation").textContent = site.operation_id ? "Mã thao tác " + site.operation_id : "";
+  byId("manage-operation").hidden = !site.operation_id;
+  byId("control-hint").hidden = site.runtime !== "proxy";
+  byId("control-hint").textContent = "Các thao tác điều khiển Nginx của website. Ứng dụng phía sau proxy chạy độc lập.";
+  for (const btn of byId("site-actions").querySelectorAll("button")) {
+    const firstDeployFailed = site.last_action === "create" && site.status === "failed";
+    btn.disabled = busySites.has(selected) || ["pending", "unknown"].includes(site.status)
+      || (firstDeployFailed && btn.dataset.action !== "redeploy");
+  }
+}
+
+function fieldset(id, visible) {
+  byId(id).hidden = !visible;
+  byId(id).disabled = !visible;
+}
+
+function configureForm() {
+  const kind = byId("site-kind").value;
+  const runtime = runtimes[kind];
+  fieldset("git-fields", kind !== "proxy");
+  fieldset("runtime-fields", Boolean(runtime.versions));
+  fieldset("port-fields", !["static", "php"].includes(kind));
+  byId("static-fields").hidden = kind !== "static";
+  byId("source-hint").textContent = runtime.source || "";
+  byId("websocket-field").hidden = kind !== "proxy";
+  byId("port-hint").textContent = kind === "proxy" ? "Nginx chuyển tiếp đến http://127.0.0.1 ở cổng này. Hãy khởi chạy ứng dụng trước khi tạo website." : "Chọn một cổng riêng cho ứng dụng trên VPS.";
+  byId("runtime-version").replaceChildren(...(runtime.versions || []).map((v) => new Option(v, v)));
+  byId("entry-field").hidden = !runtime.entry;
+  byId("runtime-entry").disabled = !runtime.entry;
+  byId("entry-label").textContent = runtime.entry || "";
+  byId("runtime-entry").value = runtime.example || "";
+  byId("python-field").hidden = kind !== "python";
+  byId("memory-field").hidden = !runtime.entry;
+  byId("runtime-memory").disabled = !runtime.entry;
+  byId("site-port").setCustomValidity("");
+  byId("runtime-entry").setCustomValidity("");
+}
+
+function resetCreate() {
+  byId("create-form").reset();
+  for (const input of byId("create-form").querySelectorAll("input")) input.setCustomValidity("");
+  byId("tls-hint").hidden = true;
+  configureForm();
+}
+
+function checked(input, valid, message) {
+  input.setCustomValidity(valid ? "" : message);
+  if (!valid) { input.reportValidity(); input.focus(); }
+  return valid;
+}
+
+function siteConfig() {
+  const kind = byId("site-kind").value;
+  const name = byId("site-name").value;
+  const host = byId("site-host").value.trim().toLowerCase();
+  if (!checked(byId("site-host"), validHost(host), "Nhập tên miền, chẳng hạn shop.example.com.")) return;
+  const repo = byId("site-repo").value.trim();
+  const branch = byId("site-branch").value.trim();
+  if (kind !== "proxy") {
+    let url;
+    try { url = new URL(repo); } catch { /* Invalid URLs use the same field feedback. */ }
+    const publicUrl = url?.protocol === "https:" && url.pathname.length > 1 && !url.username && !url.password && !url.search && !url.hash;
+    if (!checked(byId("site-repo"), publicUrl, "Nhập URL HTTPS của kho Git công khai, không kèm thông tin đăng nhập.")) return;
+    const validBranch = /^[a-zA-Z0-9_./-]+$/.test(branch) && !branch.startsWith("-") && !branch.includes("..");
+    if (!checked(byId("site-branch"), validBranch, "Nhập tên nhánh Git hợp lệ, chẳng hạn main.")) return;
+  }
+  const version = byId("runtime-version").value;
+  const entry = byId("runtime-entry").value.trim();
+  const entries = {
+    node: [/^[A-Za-z0-9_.][A-Za-z0-9_./-]*$/, "Nhập đường dẫn tệp chạy trong kho, chẳng hạn server.js."],
+    python: [/^[A-Za-z0-9_.]+:[A-Za-z0-9_()]+$/, "Nhập module và tên ứng dụng, chẳng hạn main:app."],
+    go: [/^(?:\.|(?:\.\/)?[A-Za-z0-9_][A-Za-z0-9_./-]*)$/, "Nhập package như . hoặc ./cmd/server."],
+    rust: [/^[A-Za-z0-9_-]{1,64}$/, "Nhập tên binary đã khai báo trong Cargo.toml."],
+  };
+  if (Object.hasOwn(entries, kind)) {
+    const [pattern, message] = entries[kind];
+    if (!checked(byId("runtime-entry"), pattern.test(entry) && !entry.includes("..") && (kind !== "node" || entry !== "."), message)) return;
+  }
+  const port = Number(byId("site-port").value);
+  if (!byId("port-fields").disabled) {
+    const reserved = [2375, 2376, 2610, 3306, 5432, 6379, Number(location.port)];
+    if (!checked(byId("site-port"), !reserved.includes(port), "Cổng này dành cho dịch vụ khác. Chọn một cổng ứng dụng riêng.")) return;
+  }
+  const app = { kind, version, internal_port: port, memory_mb: Number(byId("runtime-memory").value), env_vars: {} };
+  let runtime;
+  switch (kind) {
+    case "static": runtime = { kind, spa_fallback: byId("spa").checked }; break;
+    case "proxy": runtime = { kind, upstream_url: "http://127.0.0.1:" + port, pass_websocket: byId("websocket").checked }; break;
+    case "php": runtime = { kind, version, app_preset: null, extensions: [], composer_install: false, php_ini_overrides: {}, max_children: 5 }; break;
+    case "node": runtime = { ...app, entry_script: entry, package_manager: "npm", build_script: null }; break;
+    case "python": runtime = { ...app, runner_mode: byId("python-runner").value, app_target: entry, workers: 1, auto_install_deps: true }; break;
+    case "go": runtime = { ...app, binary_name: "app", runtime_args: [], execution_mode: { mode: "build_from_source", package_path: entry, cgo_enabled: false } }; break;
+    case "rust": runtime = { ...app, binary_name: entry, runtime_args: [], execution_mode: { mode: "build_from_source", cargo_bin: entry, features: [] } }; break;
+  }
+  const user = "site_" + name.replaceAll("-", "_");
+  return {
+    name, system_user: user, root_dir: "/home/" + user + "/www", hostnames: [host], runtime,
+    isolation: "native_systemd", ssl_mode: byId("site-ssl").value, speed_boost: false,
+    waf_mode: "off", custom_vhost: null,
+    codebase: { git_repo_url: kind === "proxy" ? null : repo, git_branch: kind === "proxy" ? "main" : branch, post_deploy_script: null, current_commit: null },
+  };
+}
+
+function postResult(summary, active) {
+  if (session !== active) return;
+  overviewRevision++;
+  sites.set(summary.name, summary);
+  renderSites();
+  updateDetails();
+  // Let an earlier poll settle before asking for the state after this write.
+  Promise.resolve(refreshTask).then(() => { if (session === active) refresh(); });
+}
+
+byId("create-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (creating || !session) return;
+  const payload = siteConfig();
+  if (!payload) return;
+  const active = session;
+  creating = true;
+  byId("create-fields").inert = true;
+  byId("create-submit").disabled = true;
+  byId("new-site").disabled = true;
+  notice("create-notice", "Đang gửi cấu hình tới VPS…");
+  try {
+    const summary = await writeSite("sites", payload, active);
+    if (session !== active) return;
+    postResult(summary, active);
+    const wasOpen = createDialog.open;
+    if (wasOpen) createDialog.close();
+    resetCreate();
+    if (wasOpen) openDetails(summary.name);
+    else notice("dashboard-status", "Đã nhận kết quả tạo website " + summary.name + ".");
+  } catch (error) {
+    if (session === active) notice(createDialog.open ? "create-notice" : "dashboard-status", error.message, true);
+  } finally {
+    if (session === active) creating = false;
+    byId("create-fields").inert = creating;
+    byId("create-submit").disabled = creating;
+    byId("new-site").disabled = creating;
+  }
+});
+
+byId("site-actions").addEventListener("click", async (event) => {
+  const btn = event.target.closest("button[data-action]");
+  if (!btn || btn.disabled || !session || !selected) return;
+  const active = session;
+  const name = selected;
+  const action = btn.dataset.action;
+  busySites.add(name);
+  updateDetails();
+  notice("manage-notice", "Đang gửi lệnh tới VPS…");
+  const feedback = () => manageDialog.open && selected === name ? "manage-notice" : "dashboard-status";
+  try {
+    const summary = await writeSite("sites/" + encodeURIComponent(name) + "/" + action, {}, active);
+    if (session !== active) return;
+    postResult(summary, active);
+    const state = Object.hasOwn(states, summary.status) ? states[summary.status][0] : states.unknown[0];
+    notice(feedback(), name + " · " + actions[action] + " · " + state, summary.status === "failed");
+  } catch (error) {
+    if (session === active) notice(feedback(), error.message, true);
+  } finally {
+    if (session === active) {
+      busySites.delete(name);
+      updateDetails();
+      if (manageDialog.open && selected === name && !btn.disabled && document.activeElement === document.body) btn.focus();
+    }
+  }
+});
+
+byId("new-site").addEventListener("click", () => {
+  notice("create-notice");
+  createDialog.showModal();
+  byId("site-name").focus();
+});
+for (const button of document.querySelectorAll("[data-close]")) button.addEventListener("click", () => button.closest("dialog").close());
+manageDialog.addEventListener("close", () => {
+  if (!manageDialog.open) {
+    if (document.activeElement === document.body) {
+      rows.get(selected)?.querySelector(".row-manage")?.focus({ preventScroll: true });
+    }
+    selected = null;
+  }
+});
+byId("create-form").addEventListener("input", (event) => {
+  if (event.target.setCustomValidity) event.target.setCustomValidity("");
+});
+byId("site-kind").addEventListener("change", configureForm);
+byId("site-ssl").addEventListener("change", () => { byId("tls-hint").hidden = byId("site-ssl").value === "none"; });
+byId("site-search").addEventListener("input", () => {
+  renderSites();
+  const count = Array.from(rows.values()).filter((row) => !row.hidden).length;
+  byId("filter-result").textContent = "Tìm thấy " + count + " website.";
+});
+byId("retry-session").addEventListener("click", checkSession);
+byId("refresh").addEventListener("click", refresh);
+byId("toggle-password").addEventListener("click", () => showPassword(byId("password").type === "password"));
+document.addEventListener("visibilitychange", () => { if (!document.hidden && session) refresh(); });
+setInterval(() => {
+  if (!document.hidden && session && (sites.get(selected)?.status === "pending" || Date.now() - lastRefresh >= 15000)) refresh();
+}, 5000);
+for (const host of document.querySelectorAll(".host-value")) host.textContent = location.host;
+configureForm();
+checkSession();

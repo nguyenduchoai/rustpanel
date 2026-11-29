@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Install the standalone IP dashboard, or upgrade an existing local installation.
+set -euo pipefail
+umask 077
+release=v0.2.0
+base=$(cd -- "$(dirname -- "$0")" && pwd -P)
+ip= user=admin cert= key= bin_dir= password_stdin=0
+usage() {
+  echo 'Usage: sudo scripts/install-local.sh --ip IP [--user admin] [--cert fullchain.pem --key privkey.pem] [--bin-dir DIRECTORY] [--password-stdin]'
+}
+while (($#)); do
+  case "$1" in
+    --help|-h) usage; exit 0 ;;
+    --ip|--user|--cert|--key|--bin-dir)
+      (($# >= 2)) || { usage >&2; exit 2; }
+      case "$1" in --ip) ip=$2 ;; --user) user=$2 ;; --cert) cert=$2 ;; --key) key=$2 ;; --bin-dir) bin_dir=$2 ;; esac
+      shift 2 ;;
+    --password-stdin) password_stdin=1; shift ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+fail() { echo "$*" >&2; exit 1; }
+[[ $EUID == 0 && -n $ip ]] || { usage >&2; exit 2; }
+[[ -f /etc/debian_version && -d /run/systemd/system ]] || fail 'Panel cục bộ cần Debian/Ubuntu với systemd.'
+[[ ($cert == '' && $key == '') || (-f $cert && -f $key) ]] || fail 'Cần cung cấp cả --cert và --key.'
+[[ $user =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || fail 'Tên tài khoản không hợp lệ.'
+exec 9>/run/lock/rustpanel-local-install.lock
+flock -n 9 || fail 'Một lần cài RustPanel khác đang chạy.'
+command -v python3 >/dev/null || { apt-get update -qq && apt-get install -y python3; }
+origin=$(python3 "$base/local/configure-https.py" origin "$ip")
+python3 "$base/local/configure-https.py" check "$ip"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+case "$(uname -m)" in x86_64|aarch64) arch=$(uname -m) ;; *) fail 'Kiến trúc CPU cần x86_64 hoặc aarch64.' ;; esac
+
+if [[ -z $bin_dir ]]; then
+  command -v curl >/dev/null || { apt-get update -qq && apt-get install -y curl ca-certificates; }
+  url="https://github.com/nguyenduchoai/rustpanel/releases/download/$release"
+  fetch() { curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 2 "$url/$1" -o "$tmp/$1"; }
+  fetch SHA256SUMS
+  for bin in mpn-agent rustpanel-local; do
+    asset="$bin-linux-$arch"
+    expected=$(awk -v target="$asset" '$2 == target { print $1 }' "$tmp/SHA256SUMS")
+    [[ $expected =~ ^[[:xdigit:]]{64}$ ]] || fail "Thiếu SHA-256 hợp lệ cho $asset"
+    fetch "$asset"
+    actual=$(sha256sum "$tmp/$asset"); [[ ${actual%% *} == "$expected" ]] || fail "Sai SHA-256 của $asset"
+    mv "$tmp/$asset" "$tmp/$bin"
+  done
+else
+  for bin in mpn-agent rustpanel-local; do
+    [[ -f $bin_dir/$bin ]] || fail "Thiếu $bin_dir/$bin"
+    cp -- "$bin_dir/$bin" "$tmp/$bin"
+  done
+fi
+python3 - "$arch" "$tmp/mpn-agent" "$tmp/rustpanel-local" <<'PY'
+import sys
+machine = {'x86_64': 62, 'aarch64': 183}[sys.argv[1]]
+for name in sys.argv[2:]:
+    with open(name, 'rb') as f:
+        header = f.read(20)
+    if header[:7] != b'\x7fELF\x02\x01\x01' or int.from_bytes(header[18:20], 'little') != machine:
+        sys.exit(f'Binary không đúng kiến trúc Linux: {name}')
+PY
+chmod 0755 "$tmp/mpn-agent" "$tmp/rustpanel-local"
+install -d -m 0700 /etc/rustpanel
+install -d -m 0755 /usr/local/lib/rustpanel /usr/local/sbin
+stage=$(mktemp /usr/local/lib/rustpanel/.local-bin.XXXXXXXX)
+install -m 0755 "$tmp/rustpanel-local" "$stage"
+mv -f "$stage" /usr/local/lib/rustpanel/rustpanel-local
+install -m 0755 "$base/local/rustpanel-password" /usr/local/sbin/rustpanel-password
+if [[ ! -e /etc/rustpanel/account.json ]]; then
+  password_args=("$user")
+  if ((password_stdin)); then password_args+=(--stdin); fi
+  /usr/local/sbin/rustpanel-password "${password_args[@]}"
+fi
+
+hash=$(sha256sum "$tmp/mpn-agent")
+( umask 022; MPN_INSTALL_MODE=local MPN_LOCAL_AGENT_BIN="$tmp/mpn-agent" MPN_AGENT_SHA256="${hash%% *}" \
+  sh "$base/install-agent.sh" )
+install -d -o mpn-agent -g mpn -m 0700 /var/lib/rustpanel-local
+install -m 0644 "$base/local/rustpanel-local.service" /etc/systemd/system/rustpanel-local.service
+python3 "$base/local/configure-https.py" configure "$ip" "$cert" "$key"
+systemctl daemon-reload
+systemctl enable rustpanel-local >/dev/null
+systemctl restart rustpanel-local
+host=${origin#https://}
+cert_file=$(python3 -c 'import json; print("/etc/rustpanel/tls/" + json.load(open("/etc/rustpanel/tls.json"))["id"] + "/fullchain.pem")')
+for attempt in {1..20}; do
+  if systemctl is-active --quiet mpn-root && systemctl is-active --quiet rustpanel-local && [[ -S /run/mpn/root.sock ]] && \
+      curl -fsSL --max-redirs 1 --proto-redir '=https' --noproxy '*' --connect-to "$host:443:127.0.0.1:443" \
+        --cacert "$cert_file" "$origin/panel" -o "$tmp/login.html" 2>/dev/null && grep -qi 'RustPanel' "$tmp/login.html"; then
+    echo "RustPanel local: $origin/panel"
+    exit 0
+  fi
+  sleep 1
+done
+fail 'Panel chưa phục vụ qua HTTPS. Kiểm tra journalctl -u rustpanel-local -u mpn-root và nginx -t.'

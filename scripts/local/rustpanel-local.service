@@ -1,0 +1,34 @@
+[Unit]
+Description=RustPanel local VPS dashboard
+After=network.target mpn-root.service
+Wants=mpn-root.service
+
+[Service]
+User=mpn-agent
+Group=www-data
+SupplementaryGroups=mpn
+RuntimeDirectory=rustpanel-local
+RuntimeDirectoryMode=0750
+EnvironmentFile=/etc/rustpanel/local.env
+LoadCredential=account:/etc/rustpanel/account.json
+Environment=RUSTPANEL_DATA_DIR=/var/lib/rustpanel-local
+Environment=MPN_ROOT_SOCKET=/run/mpn/root.sock
+ExecStart=/usr/local/lib/rustpanel/rustpanel-local serve
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/rustpanel-local
+
+[Install]
+WantedBy=multi-user.target

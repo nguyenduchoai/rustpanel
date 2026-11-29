@@ -1,0 +1,28 @@
+[package]
+name = "rustpanel-local"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+chrono.workspace = true
+hex.workspace = true
+libc = "0.2"
+mpn-agent = { path = "../mpn-agent" }
+mpn-protocol.workspace = true
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2.6"
+tempfile = "3"
+tokio.workspace = true
+url = "2.5"
+uuid.workspace = true
+zeroize = "1"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
