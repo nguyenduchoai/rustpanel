@@ -1,0 +1,396 @@
+//! `mpn-root` — Trình thực thi đặc quyền chạy bằng root, lắng nghe trên Unix Socket.
+//!
+//! - Socket `0660 root:mpn`, chỉ chấp nhận tiến trình có UID = 0 hoặc UID của user `mpn-agent`
+//!   (kiểm tra bằng `SO_PEERCRED` — không thể giả mạo từ phía client).
+//! - Chỉ nhận yêu cầu cấp cao (`RootRequest`), KHÔNG nhận `ExecutionPlan`/lệnh shell từ Agent.
+//!   `SiteConfig` và `SecurityOp` được kiểm tra lại tại đây rồi root tự sinh kế hoạch.
+//! - Các thao tác thay đổi hệ thống được tuần tự hoá bằng mutex (không chạy chồng nhau).
+
+use crate::{
+    build_site_plan, control_site_service_exec, delete_site_file_safe, is_real_system_execution,
+    remove_site_transactional, security, write_site_file_safe,
+};
+use mpn_protocol::{RootRequest, RootResponse, ROOT_SOCKET_MAX_REQUEST_BYTES};
+use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tracing::{error, info, warn};
+
+pub fn lookup_uid(user: &str) -> Option<u32> {
+    let out = Command::new("id").args(["-u", user]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+pub fn lookup_gid(group: &str) -> Option<u32> {
+    let out = Command::new("getent")
+        .args(["group", group])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .split(':')
+        .nth(2)
+        .and_then(|g| g.parse().ok())
+}
+
+/// Tập UID được phép gọi `mpn-root`: root, chính tiến trình hiện tại và user `mpn-agent`.
+pub fn allowed_peer_uids() -> BTreeSet<u32> {
+    let mut set = BTreeSet::new();
+    set.insert(0);
+    set.insert(crate::current_uid());
+    let agent_user = std::env::var("MPN_AGENT_USER").unwrap_or_else(|_| "mpn-agent".to_string());
+    if let Some(uid) = lookup_uid(&agent_user) {
+        set.insert(uid);
+    }
+    set
+}
+
+pub async fn run_root_helper(sock_path: &str) -> Result<(), String> {
+    let path = Path::new(sock_path);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Không tạo được {:?}: {}", parent, e))?;
+    }
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+    let listener =
+        UnixListener::bind(path).map_err(|e| format!("Không bind được {}: {}", sock_path, e))?;
+
+    let group = std::env::var("MPN_AGENT_GROUP").unwrap_or_else(|_| "mpn".to_string());
+    let gid = lookup_gid(&group);
+    if crate::is_effective_root() {
+        if let Some(gid) = gid {
+            let _ = std::os::unix::fs::chown(path, Some(0), Some(gid));
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660));
+        } else {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            warn!(
+                "Không tìm thấy group `{}` — socket chỉ cho root truy cập (0600)",
+                group
+            );
+        }
+    } else {
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        warn!("mpn-root KHÔNG chạy bằng root — chỉ dùng cho môi trường phát triển");
+    }
+
+    let allowed = Arc::new(allowed_peer_uids());
+    let exec_lock = Arc::new(Mutex::new(()));
+    info!(
+        "mpn-root đang lắng nghe {} (UID được phép: {:?})",
+        sock_path, allowed
+    );
+
+    loop {
+        let (stream, _) = listener.accept().await.map_err(|e| e.to_string())?;
+        let allowed = allowed.clone();
+        let exec_lock = exec_lock.clone();
+        tokio::spawn(async move {
+            if let Err(e) = handle_connection(stream, allowed, exec_lock).await {
+                warn!("mpn-root: {}", e);
+            }
+        });
+    }
+}
+
+async fn handle_connection(
+    stream: UnixStream,
+    allowed: Arc<BTreeSet<u32>>,
+    exec_lock: Arc<Mutex<()>>,
+) -> Result<(), String> {
+    let cred = stream
+        .peer_cred()
+        .map_err(|e| format!("Không đọc được peer credentials: {}", e))?;
+    if !allowed.contains(&cred.uid()) {
+        error!(
+            "mpn-root: TỪ CHỐI kết nối từ UID {} (pid {:?})",
+            cred.uid(),
+            cred.pid()
+        );
+        let mut s = stream;
+        let resp = RootResponse::err("Không có quyền gọi mpn-root");
+        let _ = s
+            .write_all(format!("{}\n", serde_json::to_string(&resp).unwrap_or_default()).as_bytes())
+            .await;
+        return Err(format!("UID {} không được phép", cred.uid()));
+    }
+
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half).take(ROOT_SOCKET_MAX_REQUEST_BYTES as u64 + 1);
+    let mut line = Vec::new();
+    reader
+        .read_until(b'\n', &mut line)
+        .await
+        .map_err(|e| e.to_string())?;
+    let response = if line.len() > ROOT_SOCKET_MAX_REQUEST_BYTES {
+        RootResponse::err("Yêu cầu vượt quá giới hạn kích thước")
+    } else {
+        match serde_json::from_slice::<RootRequest>(&line) {
+            Ok(req) => tokio::task::spawn_blocking(move || dispatch(req, &exec_lock))
+                .await
+                .unwrap_or_else(|e| RootResponse::err(format!("Lỗi nội bộ: {}", e))),
+            Err(e) => RootResponse::err(format!("Yêu cầu không hợp lệ: {}", e)),
+        }
+    };
+    let payload = serde_json::to_string(&response).map_err(|e| e.to_string())?;
+    write_half
+        .write_all(format!("{}\n", payload).as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Xử lý 1 yêu cầu (đồng bộ, chạy trong `spawn_blocking`).
+pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
+    match req {
+        RootRequest::Ping => RootResponse::ok("pong"),
+        RootRequest::DockerInspect { include_images } => {
+            let status = crate::docker_sock::inspect_docker_engine(include_images);
+            RootResponse {
+                ok: true,
+                message: "docker".into(),
+                logs: vec![],
+                data: serde_json::to_value(status).ok(),
+            }
+        }
+        RootRequest::CloseOperation { operation_id } => {
+            if !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            let dir = Path::new("/var/lib/mpn/operation-receipts");
+            match exec_lock.try_lock() {
+                Ok(_guard) => crate::operation_journal::close(dir, operation_id),
+                Err(_) => RootResponse {
+                    data: Some(serde_json::json!({"status":"in_progress","result":null})),
+                    ..RootResponse::ok("Helper busy")
+                },
+            }
+        }
+        RootRequest::QueryOperation { operation_id } => {
+            if !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            let lock = exec_lock.try_lock();
+            crate::operation_journal::query(
+                Path::new("/var/lib/mpn/operation-receipts"),
+                operation_id,
+                lock.is_err(),
+            )
+        }
+        RootRequest::SiteOperation {
+            operation_id,
+            command,
+        } => {
+            if !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            let _guard = exec_lock.lock().unwrap_or_else(|p| p.into_inner());
+            crate::operation_journal::apply(
+                Path::new("/var/lib/mpn/operation-receipts"),
+                operation_id,
+                &command,
+                || apply_site_command(&command),
+            )
+        }
+        command @ (RootRequest::DeploySite { .. }
+        | RootRequest::RemoveSite { .. }
+        | RootRequest::ControlSiteService { .. }
+        | RootRequest::WriteSiteFile { .. }
+        | RootRequest::DeleteSiteFile { .. }) => {
+            let _guard = exec_lock.lock().unwrap_or_else(|p| p.into_inner());
+            apply_site_command(&command)
+        }
+        RootRequest::Docker { op } => {
+            let mutating = !matches!(
+                op,
+                mpn_protocol::DockerOp::Inspect { .. }
+                    | mpn_protocol::DockerOp::ContainerLogs { .. }
+            );
+            if mutating && !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            let _guard = if mutating {
+                Some(exec_lock.lock().unwrap_or_else(|p| p.into_inner()))
+            } else {
+                None
+            };
+            match crate::docker_sock::execute_docker_op(&op) {
+                Ok(data) => RootResponse {
+                    ok: true,
+                    message: data
+                        .get("message")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("OK")
+                        .to_string(),
+                    logs: vec![],
+                    data: Some(data),
+                },
+                Err(e) => RootResponse::err(e),
+            }
+        }
+        RootRequest::Security { op } => {
+            let mutating = !matches!(op, mpn_protocol::SecurityOp::Overview);
+            if mutating && !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            let _guard = if mutating {
+                Some(exec_lock.lock().unwrap_or_else(|p| p.into_inner()))
+            } else {
+                None
+            };
+            match security::execute_security_op(&op) {
+                Ok(data) => RootResponse {
+                    ok: true,
+                    message: data
+                        .get("message")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("OK")
+                        .to_string(),
+                    logs: vec![],
+                    data: Some(data),
+                },
+                Err(e) => RootResponse::err(e),
+            }
+        }
+        RootRequest::InstallRuntime { runtime_label } => {
+            if !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            let (kind, ver) = match crate::runtime_installer::validate_runtime_label(&runtime_label)
+            {
+                Ok(v) => v,
+                Err(e) => return RootResponse::err(e),
+            };
+            let _guard = exec_lock.lock().unwrap_or_else(|p| p.into_inner());
+            match crate::runtime_installer::install_host_runtime(
+                kind,
+                &ver,
+                is_real_system_execution(),
+            ) {
+                Ok(msg) => RootResponse::ok(msg),
+                Err(e) => RootResponse::err(e),
+            }
+        }
+        RootRequest::UpdateAgent {
+            download_url,
+            expected_sha256,
+            target_version,
+        } => {
+            if !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            let _guard = exec_lock.lock().unwrap_or_else(|p| p.into_inner());
+            match crate::runtime_installer::execute_self_update(
+                &download_url,
+                &expected_sha256,
+                &target_version,
+                is_real_system_execution(),
+            ) {
+                Ok(msg) => RootResponse::ok(msg),
+                Err(e) => RootResponse::err(e),
+            }
+        }
+    }
+}
+
+fn apply_site_command(cmd: &RootRequest) -> RootResponse {
+    let result = (|| -> Result<RootResponse, String> {
+        let site = match cmd {
+            RootRequest::DeploySite { site, .. }
+            | RootRequest::RemoveSite { site, .. }
+            | RootRequest::ControlSiteService { site, .. }
+            | RootRequest::WriteSiteFile { site, .. }
+            | RootRequest::DeleteSiteFile { site, .. } => site,
+            _ => return Err("Unsupported site operation".into()),
+        };
+        site.validate()
+            .map_err(|e| format!("SiteConfig bị từ chối: {e}"))?;
+        if !is_real_system_execution() {
+            return Err(
+                "Live root helper required; dry-run cannot acknowledge a site mutation".into(),
+            );
+        }
+        crate::site_binding::authorize(site, matches!(cmd, RootRequest::DeploySite { .. }))?;
+        let (msg, data) = match cmd {
+            RootRequest::DeploySite {
+                dotenv_content,
+                dotenv_expected_sha256,
+                ..
+            } => {
+                let plan = build_site_plan(site).map_err(|e| e.to_string())?;
+                crate::executor::execute_site_plan(
+                    &plan,
+                    dotenv_content
+                        .as_deref()
+                        .map(|c| (site, c, dotenv_expected_sha256.as_deref())),
+                )?;
+                (
+                    "Site deployed and verified".into(),
+                    Some(
+                        serde_json::json!({"site_health":"running","current_commit":crate::site_lifecycle::revision(site)}),
+                    ),
+                )
+            }
+            RootRequest::RemoveSite { purge_files, .. } => {
+                remove_site_transactional(site, *purge_files, true)?;
+                (
+                    "Site removed".into(),
+                    Some(serde_json::json!({"site_health":"removed"})),
+                )
+            }
+            RootRequest::ControlSiteService { action, .. } => {
+                let msg = control_site_service_exec(site, action.clone(), true)?;
+                let health = if matches!(action, mpn_protocol::ServiceAction::Stop) {
+                    "stopped"
+                } else {
+                    crate::site_lifecycle::probe(
+                        &site.hostnames,
+                        !matches!(site.ssl_mode, mpn_protocol::SslMode::None),
+                        site.custom_vhost
+                            .as_deref()
+                            .filter(|v| !v.trim().is_empty())
+                            .is_none()
+                            .then_some(site.name.as_str()),
+                    )?;
+                    "running"
+                };
+                (
+                    msg,
+                    Some(
+                        serde_json::json!({"site_health":health,"current_commit":crate::site_lifecycle::revision(site)}),
+                    ),
+                )
+            }
+            RootRequest::WriteSiteFile {
+                rel_path,
+                content,
+                permissions,
+                restart_service,
+                ..
+            } => (
+                write_site_file_safe(site, rel_path, content, permissions, *restart_service, true)?,
+                None,
+            ),
+            RootRequest::DeleteSiteFile { rel_path, .. } => {
+                (delete_site_file_safe(site, rel_path, true)?, None)
+            }
+            _ => unreachable!(),
+        };
+        Ok(RootResponse {
+            data,
+            ..RootResponse::ok(msg)
+        })
+    })();
+    result.unwrap_or_else(RootResponse::err)
+}

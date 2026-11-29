@@ -1,0 +1,100 @@
+//! Giao thức giữa `mpn-agent` (user thường `mpn-agent`) và `mpn-root` (root) qua Unix Socket.
+//!
+//! Nguyên tắc tách quyền: Agent KHÔNG được gửi `ExecutionPlan` hay đường dẫn/lệnh tuỳ ý.
+//! Agent chỉ gửi yêu cầu cấp cao (SiteConfig, SecurityOp...). `mpn-root` tự kiểm tra lại
+//! (`SiteConfig::validate`, `SecurityOp::validate`) rồi tự sinh kế hoạch thực thi.
+
+use crate::security::SecurityOp;
+use crate::site::SiteConfig;
+use serde::{Deserialize, Serialize};
+
+/// Giới hạn kích thước 1 yêu cầu JSON trên socket (chống làm tràn bộ nhớ root helper).
+pub const ROOT_SOCKET_MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RootRequest {
+    Ping,
+    SiteOperation {
+        operation_id: uuid::Uuid,
+        command: Box<RootRequest>,
+    },
+    CloseOperation {
+        operation_id: uuid::Uuid,
+    },
+    QueryOperation {
+        operation_id: uuid::Uuid,
+    },
+    DeploySite {
+        site: SiteConfig,
+        #[serde(default)]
+        dotenv_content: Option<String>,
+        #[serde(default)]
+        dotenv_expected_sha256: Option<String>,
+    },
+    RemoveSite {
+        site: SiteConfig,
+        purge_files: bool,
+    },
+    ControlSiteService {
+        site: SiteConfig,
+        action: crate::tunnel::ServiceAction,
+    },
+    WriteSiteFile {
+        site: SiteConfig,
+        rel_path: String,
+        content: String,
+        permissions: String,
+        restart_service: bool,
+    },
+    DeleteSiteFile {
+        site: SiteConfig,
+        rel_path: String,
+    },
+    Security {
+        op: SecurityOp,
+    },
+    /// Trạng thái Docker Engine (chỉ root đọc được `/var/run/docker.sock`)
+    DockerInspect {
+        include_images: bool,
+    },
+    Docker {
+        op: crate::docker::DockerOp,
+    },
+    InstallRuntime {
+        runtime_label: String,
+    },
+    UpdateAgent {
+        download_url: String,
+        expected_sha256: String,
+        target_version: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RootResponse {
+    pub ok: bool,
+    pub message: String,
+    #[serde(default)]
+    pub logs: Vec<String>,
+    #[serde(default)]
+    pub data: Option<serde_json::Value>,
+}
+
+impl RootResponse {
+    pub fn ok(message: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            message: message.into(),
+            ..Default::default()
+        }
+    }
+
+    pub fn err(message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            message: message.into(),
+            ..Default::default()
+        }
+    }
+}

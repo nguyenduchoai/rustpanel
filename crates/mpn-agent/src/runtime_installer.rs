@@ -1,0 +1,373 @@
+//! Trình cài đặt Runtime thật trên Linux host (`rust`, `golang`, `nodejs`, `python-uv`, `php`, `nginx`, `docker`)
+//! và cơ chế tự nâng cấp an toàn `mpn-agent` qua Reverse Tunnel (`execute_self_update`).
+//!
+//! Mọi thay đổi hệ thống thật chỉ chạy khi `real == true` (`is_real_system_execution()`),
+//! còn trên macOS/môi trường dev trả về `[DRY-RUN]` sau khi đã kiểm tra chặt đầu vào.
+
+use mpn_protocol::{
+    GO_VERSIONS, NODE_VERSIONS, PHP_VERSIONS, PYTHON_VERSIONS, RUST_VERSIONS,
+};
+use sha2::Digest;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+pub fn validate_runtime_label(label: &str) -> Result<(&'static str, String), String> {
+    let raw = label.trim().to_ascii_lowercase();
+    if raw == "docker-engine" || raw == "docker" {
+        return Ok(("docker", "latest".to_string()));
+    }
+    if raw == "nginx" || raw.starts_with("nginx-") {
+        return Ok(("nginx", "stable".to_string()));
+    }
+    if raw == "rust" || raw == "rust-stable" {
+        return Ok(("rust", "stable".to_string()));
+    }
+    if let Some(ver) = raw.strip_prefix("rust-") {
+        if RUST_VERSIONS.contains(&ver) {
+            return Ok(("rust", ver.to_string()));
+        }
+        return Err(format!("Unsupported Rust version: {}", ver));
+    }
+    if let Some(ver) = raw.strip_prefix("go-") {
+        if GO_VERSIONS.contains(&ver) {
+            return Ok(("golang", ver.to_string()));
+        }
+        return Err(format!("Unsupported Go version: {}", ver));
+    }
+    if let Some(ver) = raw.strip_prefix("node-") {
+        if NODE_VERSIONS.contains(&ver) {
+            return Ok(("nodejs", ver.to_string()));
+        }
+        return Err(format!("Unsupported Node.js version: {}", ver));
+    }
+    if let Some(rest) = raw.strip_prefix("python-") {
+        let ver = rest.trim_end_matches(" (uv)").trim();
+        if PYTHON_VERSIONS.contains(&ver) {
+            return Ok(("python-uv", ver.to_string()));
+        }
+        return Err(format!("Unsupported Python version: {}", ver));
+    }
+    if let Some(ver) = raw.strip_prefix("php-") {
+        if PHP_VERSIONS.contains(&ver) {
+            return Ok(("php", ver.to_string()));
+        }
+        return Err(format!("Unsupported PHP version: {}", ver));
+    }
+    Err(format!("Unsupported runtime label: {}", label))
+}
+
+fn validate_kind_version(kind: &str, version: &str) -> Result<(), String> {
+    match kind {
+        "rust" if RUST_VERSIONS.contains(&version) => Ok(()),
+        "golang" if GO_VERSIONS.contains(&version) => Ok(()),
+        "nodejs" if NODE_VERSIONS.contains(&version) => Ok(()),
+        "python-uv" if PYTHON_VERSIONS.contains(&version) => Ok(()),
+        "php" | "php-fpm" if PHP_VERSIONS.contains(&version) => Ok(()),
+        "nginx" | "docker" => Ok(()),
+        _ => Err(format!("Runtime không hợp lệ hoặc không được hỗ trợ: {} {}", kind, version)),
+    }
+}
+
+fn run_shell_checked(cmd: &str) -> Result<(), String> {
+    let out = Command::new("sh")
+        .args(["-c", cmd])
+        .output()
+        .map_err(|e| format!("Lỗi chạy shell `{}`: {}", cmd, e))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Lỗi thực thi `{}`: {}",
+            cmd,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+pub fn install_host_runtime(kind: &str, version: &str, real: bool) -> Result<String, String> {
+    validate_kind_version(kind, version)?;
+    if !real {
+        return Ok(format!(
+            "[DRY-RUN] Đã kiểm tra cài đặt runtime {} ({})",
+            kind, version
+        ));
+    }
+
+    let arch_raw = std::env::consts::ARCH;
+    let go_arch = match arch_raw {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => return Err(format!("Kiến trúc không hỗ trợ cho tarball runtime: {}", other)),
+    };
+    let node_arch = match arch_raw {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => return Err(format!("Kiến trúc không hỗ trợ cho Node.js: {}", other)),
+    };
+
+    match kind {
+        "rust" => {
+            let root = crate::runtime::systemd::RUST_RUNTIME_ROOT;
+            let rustup_home = format!("{}/rustup", root);
+            let cargo_home = format!("{}/cargo", root);
+            fs::create_dir_all(root).map_err(|e| e.to_string())?;
+            let rustup_bin = format!("{}/bin/rustup", cargo_home);
+            if !Path::new(&rustup_bin).exists() {
+                let script = format!(
+                    "curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | RUSTUP_HOME='{rustup_home}' CARGO_HOME='{cargo_home}' sh -s -- -y --default-toolchain '{version}' --profile minimal"
+                );
+                run_shell_checked(&script)?;
+            } else {
+                let out = Command::new(&rustup_bin)
+                    .env("RUSTUP_HOME", &rustup_home)
+                    .env("CARGO_HOME", &cargo_home)
+                    .args(["toolchain", "install", version, "--profile", "minimal"])
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                if !out.status.success() {
+                    return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+                }
+            }
+            let _ = Command::new("chmod").args(["-R", "a+rX", root]).output();
+            for tool in ["cargo", "rustc", "rustup"] {
+                let src = format!("{}/bin/{}", cargo_home, tool);
+                let dst = format!("/usr/local/bin/{}", tool);
+                if Path::new(&src).exists() {
+                    let _ = fs::remove_file(&dst);
+                    let _ = std::os::unix::fs::symlink(&src, &dst);
+                }
+            }
+            Ok(format!("Đã cài đặt Rust toolchain {} tại {}", version, root))
+        }
+        "golang" => {
+            let dir = format!("{}/{}", crate::runtime::systemd::GO_RUNTIME_ROOT, version);
+            if !Path::new(&format!("{}/bin/go", dir)).exists() {
+                fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                let script = format!(
+                    "set -e; TMP=$(mktemp); trap 'rm -f \"$TMP\"' EXIT; \
+                     if ! curl -fsSL --proto '=https' --tlsv1.2 \"https://go.dev/dl/go{version}.0.linux-{go_arch}.tar.gz\" -o \"$TMP\"; then \
+                       curl -fsSL --proto '=https' --tlsv1.2 \"https://go.dev/dl/go{version}.linux-{go_arch}.tar.gz\" -o \"$TMP\"; \
+                     fi; \
+                     tar --strip-components=1 -xzf \"$TMP\" -C '{dir}'; chmod -R a+rX '{dir}'"
+                );
+                run_shell_checked(&script)?;
+            }
+            let _ = fs::remove_file("/usr/local/bin/go");
+            let _ = std::os::unix::fs::symlink(format!("{}/bin/go", dir), "/usr/local/bin/go");
+            Ok(format!("Đã cài đặt Go {} SDK tại {}", version, dir))
+        }
+        "python-uv" => {
+            if !Path::new("/usr/local/bin/uv").exists() {
+                run_shell_checked(
+                    "curl -LsSf --proto '=https' --tlsv1.2 https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh",
+                )?;
+            }
+            let out = Command::new("/usr/local/bin/uv")
+                .args(["python", "install", version])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            }
+            Ok(format!("Đã cài đặt Python {} (uv)", version))
+        }
+        "nodejs" => {
+            let dir = format!("{}/{}", crate::runtime::systemd::NODE_RUNTIME_ROOT, version);
+            if !Path::new(&format!("{}/bin/node", dir)).exists() {
+                fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                let script = format!(
+                    "set -e; TMP=$(mktemp); trap 'rm -f \"$TMP\"' EXIT; \
+                     FILE=$(curl -fsSL https://nodejs.org/dist/latest-v{version}.x/SHASUMS256.txt | awk '/linux-{node_arch}\\.tar\\.gz$/{{print $2; exit}}'); \
+                     [ -n \"$FILE\" ]; \
+                     curl -fsSL --proto '=https' --tlsv1.2 \"https://nodejs.org/dist/latest-v{version}.x/$FILE\" -o \"$TMP\"; \
+                     tar --strip-components=1 -xzf \"$TMP\" -C '{dir}'; chmod -R a+rX '{dir}'"
+                );
+                run_shell_checked(&script)?;
+            }
+            for tool in ["node", "npm", "npx"] {
+                let src = format!("{}/bin/{}", dir, tool);
+                let dst = format!("/usr/local/bin/{}", tool);
+                if Path::new(&src).exists() {
+                    let _ = fs::remove_file(&dst);
+                    let _ = std::os::unix::fs::symlink(&src, &dst);
+                }
+            }
+            let _ = Command::new(format!("{}/bin/corepack", dir)).arg("enable").output();
+            Ok(format!("Đã cài đặt Node.js v{} tại {}", version, dir))
+        }
+        "php" | "php-fpm" => {
+            if Command::new("apt-get").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+                let script = format!(
+                    "set -e; if ! apt-cache show php{version}-fpm >/dev/null 2>&1; then \
+                       DEBIAN_FRONTEND=noninteractive apt-get update -y -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q software-properties-common lsb-release ca-certificates curl && \
+                       add-apt-repository -y ppa:ondrej/php >/dev/null 2>&1 || true; \
+                     fi; \
+                     DEBIAN_FRONTEND=noninteractive apt-get update -y -q; \
+                     DEBIAN_FRONTEND=noninteractive apt-get install -y -q php{version}-fpm php{version}-cli php{version}-common php{version}-curl php{version}-mbstring php{version}-xml php{version}-zip php{version}-gd php{version}-intl php{version}-mysql php{version}-bcmath; \
+                     if [ ! -x /usr/local/bin/composer ]; then \
+                       curl -fsSL https://getcomposer.org/installer | php{version} -- --install-dir=/usr/local/bin --filename=composer; \
+                     fi; \
+                     systemctl enable --now php{version}-fpm >/dev/null 2>&1 || true"
+                );
+                run_shell_checked(&script)?;
+            } else {
+                let script = format!(
+                    "dnf install -y -q php-fpm php-cli php-json php-mbstring php-xml php-opcache && systemctl enable --now php-fpm"
+                );
+                run_shell_checked(&script)?;
+            }
+            Ok(format!("Đã cài đặt PHP {} FPM + Extensions + Composer", version))
+        }
+        "nginx" => {
+            run_shell_checked(
+                "if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y -q nginx; else dnf install -y -q nginx; fi; systemctl enable --now nginx",
+            )?;
+            Ok("Đã cài đặt & bật Nginx".to_string())
+        }
+        "docker" => {
+            run_shell_checked(
+                "if ! command -v docker >/dev/null 2>&1; then curl -fsSL --proto '=https' --tlsv1.2 https://get.docker.com | sh; fi; systemctl enable --now docker",
+            )?;
+            Ok("Đã cài đặt & bật Docker Engine".to_string())
+        }
+        other => Err(format!("Runtime không được hỗ trợ: {}", other)),
+    }
+}
+
+pub fn ensure_php_extensions_on_host(version: &str, extensions: &[String], real: bool) -> Result<String, String> {
+    if !PHP_VERSIONS.contains(&version) {
+        return Err(format!("Unsupported PHP version: {}", version));
+    }
+    if extensions.is_empty() || !real {
+        return Ok(format!("PHP {} extensions checked: {}", version, extensions.join(", ")));
+    }
+    if Command::new("apt-get").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        let mut pkgs = Vec::new();
+        for ext in extensions {
+            let e = ext.trim().to_ascii_lowercase();
+            if e == "opcache" {
+                continue; // tích hợp sẵn trong phpX.Y-opcache / phpX.Y-common
+            }
+            let mapped = match e.as_str() {
+                "pdo_mysql" => format!("php{}-mysql", version),
+                "pdo_pgsql" => format!("php{}-pgsql", version),
+                "redis" | "imagick" | "intl" | "gd" | "zip" | "bcmath" | "mbstring" | "curl" => {
+                    format!("php{}-{}", version, e)
+                }
+                _ => continue,
+            };
+            pkgs.push(mapped);
+        }
+        if !pkgs.is_empty() {
+            let joined = pkgs.join(" ");
+            run_shell_checked(&format!(
+                "DEBIAN_FRONTEND=noninteractive apt-get install -y -q {} && systemctl reload php{}-fpm >/dev/null 2>&1 || true",
+                joined, version
+            ))?;
+        }
+    }
+    Ok(format!("Đã bật PHP {} extensions: {}", version, extensions.join(", ")))
+}
+
+pub fn execute_self_update(
+    download_url: &str,
+    expected_sha256: &str,
+    target_version: &str,
+    real: bool,
+) -> Result<String, String> {
+    let url = download_url.trim();
+    let sha = expected_sha256.trim().to_ascii_lowercase();
+    let ver = target_version.trim();
+
+    if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("expected_sha256 phải là chuỗi hex 64 ký tự".to_string());
+    }
+    if ver.is_empty()
+        || ver.len() > 32
+        || !ver
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err("target_version không hợp lệ".to_string());
+    }
+    let allow_insecure = std::env::var("MPN_ALLOW_INSECURE_WS").as_deref() == Ok("1")
+        || url.starts_with("http://127.0.0.1")
+        || url.starts_with("http://localhost");
+    let valid_scheme = url.starts_with("https://") || (allow_insecure && url.starts_with("http://"));
+    if !valid_scheme
+        || url.len() > 512
+        || url.chars().any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | ';' | '`') || c.is_control())
+    {
+        return Err(format!("download_url không hợp lệ hoặc không an toàn: {}", url));
+    }
+
+    if !real {
+        return Ok(format!(
+            "[DRY-RUN] Đã xác thực gói cập nhật Agent v{} (SHA-256 {}...)",
+            ver,
+            &sha[..12]
+        ));
+    }
+
+    use std::os::unix::fs::PermissionsExt;
+    let dst = "/usr/local/bin/mpn-agent";
+    let tmp = format!("/usr/local/bin/.mpn-agent.new-{}", std::process::id());
+    let mut curl = Command::new("curl");
+    curl.arg("-fsSL");
+    if url.starts_with("https://") {
+        curl.args(["--proto", "=https", "--tlsv1.2"]);
+    }
+    let out = curl
+        .args([url, "-o", &tmp])
+        .output()
+        .map_err(|e| format!("Không chạy được curl tải bản cập nhật: {}", e))?;
+    if !out.status.success() {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Tải binary thất bại: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+
+    let bytes = match fs::read(&tmp) {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Không đọc được binary vừa tải: {}", e));
+        }
+    };
+    if bytes.len() < 4 || &bytes[..4] != b"\x7fELF" {
+        let _ = fs::remove_file(&tmp);
+        return Err("File tải về không phải binary Linux ELF hợp lệ".to_string());
+    }
+    let actual_sha = hex::encode(sha2::Sha256::digest(&bytes));
+    if actual_sha != sha {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "SHA-256 không khớp (mong đợi {}, thực tế {}) — huỷ ghi đè",
+            sha, actual_sha
+        ));
+    }
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    fs::rename(&tmp, dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Không thay thế được {}: {}", dst, e)
+    })?;
+
+    let _ = Command::new("sh")
+        .args([
+            "-c",
+            "sleep 1 && systemctl restart mpn-root mpn-agent >/dev/null 2>&1",
+        ])
+        .spawn();
+
+    Ok(format!(
+        "Đã cập nhật mpn-agent lên v{} (SHA-256 {}...) và lên lịch khởi động lại dịch vụ.",
+        ver,
+        &sha[..12]
+    ))
+}
