@@ -8,9 +8,35 @@ Từ bảng điều khiển, bạn có thể xem tải CPU, bộ nhớ, dung lư
 
 Cấu hình thấp nhất đã thử là **1 vCPU, 512 MiB RAM**, Debian 12 ARM64, với swap tắt. Máy cài được bản phát hành, đăng nhập qua HTTPS và phục vụ được một site reverse proxy qua Nginx.
 
-Để bắt đầu, chọn **1 vCPU, 1 GB RAM** cho website tĩnh hoặc reverse proxy ít truy cập. Nếu chạy thêm một ứng dụng web và PostgreSQL trên cùng VPS, **2 GB RAM** là mức khởi điểm để theo dõi theo tải thực tế. Nếu biên dịch Rust hoặc đóng gói ứng dụng lớn ngay trên VPS, hãy chừa thêm RAM cho bước build.
+**1 vCPU, 1 GiB RAM** đủ cho website nhẹ và cho app Go + PostgreSQL ở mức tải đã đo bên dưới. **2 GiB RAM** cho thêm dung lượng nếu cơ sở dữ liệu, số kết nối hoặc bước build của ứng dụng lớn hơn.
 
 Trên máy 1 GiB có một site ít tải, hai tiến trình RustPanel (`rustpanel-local` và `mpn-root`) dùng tổng cộng khoảng **5 MiB PSS**. Toàn máy dùng khoảng **237 MiB** tính theo `MemTotal - MemAvailable`, gồm cả hệ điều hành, Nginx, Docker, containerd và Fail2ban. Trình cài mặc định bỏ qua ClamAV khi hệ điều hành nhận dưới 1.900 MiB RAM. Mức RAM khi build hoặc xử lý lưu lượng sẽ thay đổi theo ứng dụng.
+
+Khi tính cả web server phục vụ trang quản trị, RustPanel cùng Nginx dùng khoảng **18 MiB PSS** trong bài thử nhàn rỗi. Mở trang đăng nhập aaPanel Free 8.0.8 rồi để máy cùng cấu hình nghỉ cho kết quả **90 MiB PSS** đối với các tiến trình aaPanel và **271 MiB** cho toàn VPS. Bài thử này chưa đo FlashVPS/FlashPanel.
+
+### Docker Compose với PostgreSQL trên VPS 1 GiB và 2 GiB
+
+Hai máy ảo thử nghiệm chạy Debian 12.15 ARM64, mỗi máy có 1 vCPU và tắt swap. Trên mỗi máy, RustPanel v0.2.0 chạy cùng một app quản lý kho viết bằng Go. Mỗi VPS được ghép với một môi trường XGO Cloud Free chạy ngoài máy. Panel triển khai container web qua chức năng website Docker Compose. PostgreSQL 16.16 chạy trong một project Compose riêng với volume có tên. Mỗi cơ sở dữ liệu có 10.000 mặt hàng, `shared_buffers=64MB` và app mở tối đa 8 kết nối. Container web có giới hạn 192 MiB. Trình cài dùng cấu hình mặc định, nên máy 2 GiB có thêm dịch vụ cập nhật ClamAV.
+
+Máy tạo tải gửi yêu cầu HTTPS từ bên ngoài VPS. Mỗi người dùng mô phỏng gửi một yêu cầu mỗi giây. Trong đó 80% đọc một trang 20 mặt hàng qua chỉ mục và 20% ghi một giao dịch cập nhật tồn kho. RAM dùng toàn VPS được lấy mẫu mỗi 100 ms theo `MemTotal - MemAvailable`.
+
+Bảng ghi **RAM dùng cao nhất / RAM còn khả dụng thấp nhất**, đơn vị MiB. Dòng nhàn rỗi ghi trung vị trong 30 giây. Hai dòng triển khai lấy số đo trong thời gian API của Panel thực hiện yêu cầu. Khi deploy, Panel dùng binary đã biên dịch sẵn. Dòng cuối đo riêng việc biên dịch cùng mã Go trên VPS, với cache trống trong một container, trong khi site vẫn phục vụ.
+
+| Tình huống | VPS 1 GiB (dùng / còn) | VPS 2 GiB (dùng / còn) |
+|---|---:|---:|
+| Nhàn rỗi sau khi nạp dữ liệu | 333 / 648 | 367 / 1.619 |
+| Panel triển khai lại web, chưa có tải | 351 / 630 | 384 / 1.601 |
+| 5 yêu cầu/giây | 359 / 622 | 385 / 1.600 |
+| 10 yêu cầu/giây | 364 / 617 | 392 / 1.593 |
+| 15 yêu cầu/giây | 367 / 614 | 392 / 1.594 |
+| Panel triển khai lại web trong lúc nhận 10 yêu cầu/giây | 374 / 607 | 390 / 1.596 |
+| Biên dịch Go trên VPS trong lúc nhận 10 yêu cầu/giây | 586 / 394 | 627 / 1.359 |
+
+Ở mức 15 yêu cầu/giây, mỗi máy xử lý đúng **900/900 yêu cầu trong 60 giây**. Độ trễ p95 qua HTTPS là **23,8 ms** trên máy 1 GiB và **23,6 ms** trên máy 2 GiB. Cả hai máy đều hoàn tất phép biên dịch Go và kernel ghi nhận 0 tiến trình bị dừng vì hết RAM (OOM).
+
+Trong hai lượt 60 giây có triển khai lại với 10 yêu cầu/giây, mỗi máy có **4/1.200 yêu cầu trả HTTP 502**. Nhật ký Nginx ghi bốn kết nối bị từ chối đúng lúc Panel thay container web duy nhất. PostgreSQL giữ nguyên container và volume suốt bốn lần triển khai lại. Khi đối chiếu SQL cuối bài thử, các trường dữ liệu gốc của 10.000 mặt hàng giữ nguyên mã băm và số lượng tồn kho khớp với toàn bộ giao dịch ghi đã được ứng dụng xác nhận (810 trên máy 1 GiB, 809 trên máy 2 GiB).
+
+Mốc 1 GiB áp dụng cho app, kích thước dữ liệu và tải ngắn hạn đã thử. Với ứng dụng thực tế, theo dõi RAM khả dụng vào giờ cao điểm và lúc deploy, nhất là khi tăng số worker, số kết nối PostgreSQL hoặc chạy thêm dịch vụ.
 
 ## Cài đặt trên VPS và đăng nhập bằng IP
 
