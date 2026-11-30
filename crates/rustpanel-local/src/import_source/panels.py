@@ -1,27 +1,3 @@
-AA_DB = '/www/server/panel/data/default.db'
-
-def aa_files():
-    data=os.path.dirname(AA_DB)
-    split=[os.path.join(data,'db',name) for name in ('site.db','database.db','panel.db')]
-    routing=os.path.join(os.path.dirname(data),'config','databases.json')
-    assigned=False
-    if os.path.isfile(routing):
-        with open(routing,'rb') as f:
-            raw=f.read(4*1024*1024+1)
-        if len(raw)>4*1024*1024:
-            raise SourceError(34)
-        tables=json.loads(raw)
-        assigned='sites' in tables.get('site.db',{}) and 'databases' in tables.get('database.db',{})
-    have=[os.path.isfile(p) for p in split[:2]]
-    if assigned or any(have):
-        # A partially missing split DB must not silently fall back to a stale
-        # default.db left from before the source panel's schema upgrade.
-        if not all(have) or (not assigned and os.path.isfile(AA_DB)):
-            raise SourceError(31)
-        return split
-    return AA_DB,AA_DB,AA_DB
-
-
 def inventory_row(domain, path, active=True, supported=True, owner=None):
     if not isinstance(domain,str) or not re.fullmatch(r'[a-z0-9*_.:-]{1,253}', domain):
         raise SourceError(31)

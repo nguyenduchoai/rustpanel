@@ -119,6 +119,8 @@ const READER: &str = concat!(
     "\n",
     include_str!("site-policy.py"),
     "\n",
+    include_str!("aapanel-layout.py"),
+    "\n",
     include_str!("panels.py"),
     "\n",
     include_str!("webroot.py"),

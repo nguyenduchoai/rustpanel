@@ -76,6 +76,8 @@ def mysql_process(dump,credentials,args,code=33):
     # a world-readable file, or a persisted source-side configuration file.
     fd=os.memfd_create('rustpanel-db-options',os.MFD_CLOEXEC)
     try:
+        # MySQL and MariaDB ignore world-writable defaults files, including memfd files.
+        os.fchmod(fd,0o600)
         os.write(fd,('[client]\nuser='+quoted(user)+'\npassword='+quoted(pw)+'\n').encode())
         os.lseek(fd,0,os.SEEK_SET)
         command=[binary(dump),'--defaults-file=/proc/self/fd/'+str(fd),'--protocol=SOCKET',

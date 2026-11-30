@@ -67,12 +67,40 @@ with tempfile.TemporaryDirectory() as fixture:
     config.mkdir()
     (config/'databases.json').write_text('{"site.db":{"sites":{}},"database.db":{"databases":{}}}')
     assert aa_records()[0]['domain']=='split.example'
+    def reject_incomplete_catalog():
+        try:
+            aa_records()
+        except SourceError as err:
+            assert err.code==31
+        else:
+            raise AssertionError('ambiguous or missing active aaPanel catalog was accepted')
     (split/'database.db').unlink()
-    try:
-        aa_records()
-        raise AssertionError('stale pre-upgrade default.db silently used')
-    except SourceError as err:
-        assert err.code==31
+    reject_incomplete_catalog()
+    (split/'site.db').unlink()
+    reject_incomplete_catalog()
+
+    # Exercise the same digest and path checks with a tiny synthetic driver.
+    vendor_hashes = AA_LEGACY_READERS
+    AA_LEGACY_READERS = {}
+    for rel in vendor_hashes:
+        reader = aa_data.parent/rel
+        reader.parent.mkdir(parents=True, exist_ok=True)
+        reader.write_bytes(rel.encode())
+        AA_LEGACY_READERS[rel] = hashlib.sha256(reader.read_bytes()).hexdigest()
+    assert aa_records()[0]['domain']=='a.example'
+    assert aa_files()==(AA_DB,AA_DB,AA_DB)
+    for missing_peer in ('site.db','database.db','panel.db'):
+        (split/missing_peer).touch()
+        reject_incomplete_catalog()
+        (split/missing_peer).unlink()
+    reader.write_bytes(b'unrecognized driver')
+    reject_incomplete_catalog()
+    (split/'panel.db').touch()
+    (config/'databases.json').write_text('{"site.db":{"sites":{}}}')
+    reject_incomplete_catalog()
+    (config/'databases.json').unlink()
+    reject_incomplete_catalog()
+    AA_LEGACY_READERS = vendor_hashes
     def fake_mysql(db,sql,auth,code=33):
         assert db=='cyberpanel'
         if 'information_schema.COLUMNS' in sql:

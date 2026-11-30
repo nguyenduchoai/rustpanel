@@ -127,6 +127,7 @@ fn source_adapter_behaviors() {
     let mut input = child.stdin.take().unwrap();
     input.write_all(b"__name__ = 'reader_test'\n").unwrap();
     input.write_all(READER.as_bytes()).unwrap();
+    input.write_all(include_bytes!("cyber-fixture.py")).unwrap();
     input.write_all(include_bytes!("fixtures.py")).unwrap();
     drop(input);
     let out = child.wait_with_output().unwrap();
