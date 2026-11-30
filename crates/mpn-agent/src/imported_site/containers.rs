@@ -153,7 +153,7 @@ impl<'a> Project<'a> {
     }
 }
 
-pub(super) fn probe(site: &SiteConfig, port: u16) -> Result<(), String> {
+pub(super) fn probe(site: &SiteConfig, port: u16, wordpress: bool) -> Result<(), String> {
     let scheme = if site.ssl_mode == SslMode::None {
         "http"
     } else {
@@ -166,6 +166,7 @@ pub(super) fn probe(site: &SiteConfig, port: u16) -> Result<(), String> {
         include_str!("health.py"),
         &port.to_string(),
         scheme,
+        if wordpress { "wordpress" } else { "ordinary" },
     ])
     .args(&site.hostnames);
     safe_output(

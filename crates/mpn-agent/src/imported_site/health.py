@@ -1,9 +1,22 @@
 import http.client
 import sys
 import time
+import uuid
 from urllib.parse import urljoin, urlsplit
 
-port, scheme, *hosts = sys.argv[1:]
+port, scheme, runtime, *hosts = sys.argv[1:]
+missing = "/wp-includes/js/rustpanel-unavailable-" + uuid.uuid4().hex + ".js"
+
+def verify_core_origin(host):
+    conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=4)
+    try:
+        conn.request("GET", missing, headers={"Host": host, "X-Forwarded-Proto": scheme})
+        reply = conn.getresponse()
+        if reply.status != 404 or reply.read(512).strip() != b"RustPanel core file not found.":
+            raise ValueError("WordPress core file guard is not yet active")
+    finally:
+        conn.close()
+
 deadline = time.monotonic() + 55
 for host in hosts:
     while True:
@@ -33,6 +46,8 @@ for host in hosts:
                 url = urljoin(url, location)
             else:
                 raise ValueError("redirect loop")
+            if runtime == "wordpress":
+                verify_core_origin(host)
             break
         except (OSError, ValueError, http.client.HTTPException):
             if time.monotonic() >= deadline:

@@ -24,6 +24,19 @@ Hộp thư, bản ghi DNS, cron, FTP, tài khoản Linux, khóa TLS cũ và cấ
 6. Trỏ DNS của tên miền chính và các alias về VPS đích. Trong **Website → Quản lý**, chọn **Bật HTTPS**, rồi mở lại tên miền trên trình duyệt. Let's Encrypt cần truy cập được cổng 80 của máy đích để xác minh. Khi tất cả tên miền đã trỏ đúng ngay từ đầu, có thể chọn cấp HTTPS khi nhập.
 7. Mở ghi ở máy đích khi HTTPS, trang web và dữ liệu đã đạt yêu cầu. Nếu cần quay lại sau thời điểm đã nhận giao dịch mới, hãy tạm dừng ghi và đối soát các thay đổi giữa hai máy trước khi chuyển DNS về nguồn.
 
+## WordPress trên aaPanel Free và CyberPanel
+
+Các bản sửa của RustPanel v0.3.1 đã được thử với hai site WordPress 7.1.5 có MariaDB. Từng site được tạo bằng công cụ quản trị của panel nguồn và giữ nguyên tên miền khi chuyển. Sau khi tắt hai máy nguồn, website đích và ảnh vẫn mở qua HTTPS.
+
+| Panel nguồn | Cơ sở dữ liệu khi nhập | Bài viết | Tệp media đối chiếu SHA-256 | Tài khoản đăng nhập bằng mật khẩu gốc |
+|---|---|---|---:|---|
+| aaPanel Free 8.0.8, Debian 12 | 12 bảng, 185 dòng | 1 công khai, 1 nháp | 4/4 | Quản trị viên và biên tập viên |
+| CyberPanel 3.0.21, Ubuntu 24.04 | 12 bảng, 210 dòng | 1 công khai, 1 nháp | 6/6 | Quản trị viên và biên tập viên |
+
+Để nghiệm thu site của bạn, hãy đối chiếu tiêu đề, nội dung, tác giả và trạng thái bài với bản nguồn. Tải ảnh gốc và các kích thước thu nhỏ qua HTTPS. Dùng tài khoản quản trị và biên tập có sẵn để kiểm tra `wp-admin`, quyền quản lý người dùng và nội dung bản nháp trong Gutenberg. Khách mở trực tiếp bản nháp phải nhận HTTP 404. WordPress có thể tự tạo cache, phiên đăng nhập hoặc bản nháp tự động khi có người mở trang quản trị.
+
+Trên bản cài chuẩn, trình cài v0.3.1 thiết lập hai hạn mức Nginx. Với máy có vhost IP quản lý riêng và đã cài hai binary Community chính thức, chạy `sudo /usr/local/lib/rustpanel/mpn-agent install-wordpress-rate-policy`, sau đó **Triển khai lại** từng WordPress đã nhập. Root helper cập nhật cấu hình Apache của web và kiểm tra nó trước khi chuyển cấu hình Nginx. Máy nguồn có thể tiếp tục tắt trong bước này.
+
 ## Kiểm tra trên hai VPS Debian 12
 
 Trong bài thử của v0.3.0, một VPS nguồn phục vụ hai bản WordPress thực tế với MariaDB, dữ liệu người dùng, bài viết và tệp tải lên. Metadata của aaPanel và CyberPanel được dựng theo cấu trúc của từng panel. VPS đích được nâng từ RustPanel v0.2.1 và nhận dữ liệu qua SSH bằng luồng đăng nhập cục bộ.

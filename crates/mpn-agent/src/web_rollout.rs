@@ -175,7 +175,7 @@ pub(crate) fn deploy(
             docker::start(site, slot, generation, source.root(), source.mounts())?;
         readiness::readiness(site, port)?;
         let config =
-            render_vhost(site, Some((port, source.root(), &token))).map_err(|e| e.to_string())?;
+            render_vhost(site, Some((port, source.root(), &token)), false).map_err(|e| e.to_string())?;
         let config = format!(
             "# rustpanel-compose-web {} {generation} {}\n{config}",
             slot.name(),

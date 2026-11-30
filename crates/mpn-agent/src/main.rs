@@ -48,6 +48,13 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        "install-wordpress-rate-policy" => {
+            if let Err(e) = mpn_agent::runtime::wordpress_rate_policy::install() {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            println!("WordPress core asset rate policy verified");
+        }
         "firewall-apply" => match mpn_agent::security::firewall_apply_from_state() {
             Ok(msg) => println!("{}", msg),
             Err(e) => {
@@ -71,6 +78,7 @@ async fn main() {
             println!(
                 "  mpn-agent firewall-apply  Re-apply XGO Panel nftables firewall rules (root)"
             );
+            println!("  mpn-agent install-wordpress-rate-policy  Install and verify the Nginx rate limits (root)");
             println!("  mpn-agent posture         Print server security posture JSON");
         }
     }

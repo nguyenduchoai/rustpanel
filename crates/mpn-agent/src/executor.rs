@@ -1,6 +1,6 @@
 use crate::runtime::{
     compose::render_docker_compose,
-    nginx::render_nginx_vhost,
+    nginx::render_vhost,
     php::render_php_fpm_pool,
     systemd::{
         render_systemd_unit, systemd_unit_name, GO_RUNTIME_ROOT, NODE_RUNTIME_ROOT,
@@ -20,9 +20,13 @@ use std::process::Command;
 mod python_venv;
 
 pub fn build_site_plan(site: &SiteConfig) -> Result<ExecutionPlan, ValidationError> {
+    build_site_plan_with_import(site, false)
+}
+
+pub(crate) fn build_site_plan_with_import(site: &SiteConfig, wordpress: bool) -> Result<ExecutionPlan, ValidationError> {
     site.validate()?;
 
-    let nginx_vhost = render_nginx_vhost(site)?;
+    let nginx_vhost = render_vhost(site, None, wordpress)?;
     let docker_compose = render_docker_compose(site)?;
     let systemd_unit = if docker_compose.is_some() {
         None

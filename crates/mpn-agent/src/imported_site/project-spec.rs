@@ -49,6 +49,8 @@ impl Project<'_> {
 "#
         );
         if manifest.runtime == "wordpress" {
+            self.install_core_file()?;
+            yaml.push_str(super::wordpress_origin::ASSETS);
             yaml.push_str(&format!(r#"    depends_on:
       db:
         condition: service_healthy

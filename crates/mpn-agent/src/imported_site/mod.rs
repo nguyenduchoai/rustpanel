@@ -7,6 +7,8 @@ mod registry;
 pub(crate) use registry::check_registration;
 use registry::{dir, private_directory, registration, save, Registration, BASE};
 mod staging;
+#[path = "wordpress-origin.rs"]
+mod wordpress_origin;
 #[cfg(test)]
 mod tests;
 
@@ -36,7 +38,7 @@ pub(super) fn prepare(site: &SiteConfig, job: Uuid, owner: Uuid) -> Result<(), S
     if let Some(reg) = old.as_ref().filter(|r| r.ready) {
         let project = Project::new(&path, job, reg.resource_key);
         project.require_verified_storage(reg.has_database)?;
-        return start(site, &project);
+        return start(site, &project, reg.has_database);
     }
     let input = Stage::open(job)?;
     let hash = hex::encode(Sha256::digest(
@@ -105,6 +107,7 @@ fn clean_candidate(project: &Project<'_>) -> Result<(), String> {
         "db-0.sql",
         "compose.yaml",
         "apache.conf",
+        "wordpress-core.conf",
         "static.conf",
         "client.cnf",
         "app-password",
@@ -154,16 +157,32 @@ fn build(project: &Project<'_>, input: &Stage, site: &SiteConfig, port: u16) -> 
         project.restore_wp(manifest, dump)?;
         fs::remove_file(dump_path).map_err(|e| e.to_string())?;
     }
-    start(site, project)
+    start(site, project, manifest.runtime == "wordpress")
 }
 
-fn start(site: &SiteConfig, project: &Project<'_>) -> Result<(), String> {
+pub(super) fn is_wordpress(site: &SiteConfig) -> Result<bool, String> {
+    // Only the WordPress import protocol registers a database. v0.3.0 wrote this verified
+    // identity before publishing its route; nothing is inferred from a requested hostname.
+    Ok(registration(&dir(site))?.is_some_and(|reg| reg.ready && reg.has_database))
+}
+
+fn start(site: &SiteConfig, project: &Project<'_>, wordpress: bool) -> Result<(), String> {
     project.check_resources(false)?;
-    project.run(
+    let previous = if wordpress { project.configure_core_files()? } else { None };
+    let up = || project.run(
         &["up", "-d", "--wait", "--wait-timeout", "150"],
         "Imported web container failed to start",
-    )?;
-    containers::probe(site, proxy_port(site)?)
+    );
+    let result = up().and_then(|_| containers::probe(site, proxy_port(site)?, wordpress));
+    if let Err(e) = result {
+        if let Some(compose) = previous {
+            crate::atomic_file::replace(&project.dir.join("compose.yaml"), compose.as_bytes(), 0o600)
+                .map_err(|rollback| format!("{e}. Could not restore the previous web specification: {rollback}"))?;
+            up().map_err(|rollback| format!("{e}. Could not restart the previous web service: {rollback}"))?;
+        }
+        return Err(e);
+    }
+    Ok(())
 }
 
 pub(super) fn control(site: &SiteConfig, action: &ServiceAction) -> Result<(), String> {
@@ -179,14 +198,14 @@ pub(super) fn control(site: &SiteConfig, action: &ServiceAction) -> Result<(), S
         }
         match action {
             ServiceAction::Stop => project.run(&["stop"], "Could not stop imported services")?,
-            ServiceAction::Start => start(site, &project)?,
+            ServiceAction::Start => start(site, &project, reg.has_database)?,
             ServiceAction::Restart | ServiceAction::Reload => {
-                start(site, &project)?;
+                start(site, &project, reg.has_database)?;
                 project.run(
                     &["restart", "web"],
                     "Could not restart imported web service",
                 )?;
-                containers::probe(site, proxy_port(site)?)?;
+                containers::probe(site, proxy_port(site)?, reg.has_database)?;
             }
         }
     }

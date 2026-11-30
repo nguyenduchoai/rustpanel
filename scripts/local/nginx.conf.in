@@ -6,8 +6,8 @@ server {
     return 308 @ORIGIN@$request_uri;
 }
 server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
+    listen 443 ssl@IPV4_DEFAULT@;
+    listen [::]:443 ssl@IPV6_DEFAULT@;
     server_name @HOST@;
     ssl_certificate @CERT@;
     ssl_certificate_key @KEY@;

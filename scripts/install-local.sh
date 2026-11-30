@@ -2,7 +2,7 @@
 # Install the standalone IP dashboard, or upgrade an existing local installation.
 set -euo pipefail
 umask 077
-release=v0.3.0
+release=v0.3.1
 base=$(cd -- "$(dirname -- "$0")" && pwd -P)
 ip= user=admin cert= key= bin_dir= password_stdin=0
 usage() {
@@ -116,10 +116,11 @@ systemctl daemon-reload
 systemctl enable rustpanel-local >/dev/null
 systemctl restart rustpanel-local
 host=${origin#https://}
+case "$ip" in *:*) probe_host='[::1]' ;; *) probe_host=127.0.0.1 ;; esac
 cert_file=$(python3 -c 'import json; print("/etc/rustpanel/tls/" + json.load(open("/etc/rustpanel/tls.json"))["id"] + "/fullchain.pem")')
 for attempt in {1..20}; do
   if systemctl is-active --quiet mpn-root && systemctl is-active --quiet rustpanel-local && [[ -S /run/mpn/root.sock ]] && \
-      curl -fsSL --max-redirs 1 --proto-redir '=https' --noproxy '*' --connect-to "$host:443:127.0.0.1:443" \
+      curl -fsSL --max-redirs 1 --proto-redir '=https' --noproxy '*' --connect-to "$host:443:$probe_host:443" \
         --cacert "$cert_file" "$origin/panel" -o "$tmp/login.html" 2>/dev/null && grep -qi 'RustPanel' "$tmp/login.html"; then
     echo "RustPanel local: $origin/panel"
     exit 0

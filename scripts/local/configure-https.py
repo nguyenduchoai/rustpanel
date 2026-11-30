@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,38 @@ def replace(path, content, mode):
         Path(name).unlink(missing_ok=True)
 
 
+def conflicting_https_listener(ip, directive):
+    endpoint, *options = [value.strip('"\'') for value in directive.split()]
+    if endpoint.startswith('unix:') or 'quic' in options or 'udp' in options:
+        return False
+    address, sep, port = endpoint.rpartition(':')
+    if not sep:
+        address = '*'
+    limits = re.fullmatch(r'(\d+)(?:-(\d+))?', port)
+    if not limits or not int(limits[1]) <= 443 <= int(limits[2] or limits[1]):
+        return False
+    address = '0.0.0.0' if address == '*' else address.strip('[]')
+    try:
+        addresses = [ipaddress.ip_address(address)]
+    except ValueError:
+        # Nginx also permits hostnames in listen directives.
+        addresses = [ipaddress.ip_address(row[4][0]) for row in
+                     socket.getaddrinfo(address, 443, type=socket.SOCK_STREAM)]
+    for listener in addresses:
+        # Address-specific listeners take precedence over the wildcard group,
+        # even when the other vhost does not explicitly specify default_server.
+        if listener == ip:
+            return True
+        if not listener.is_unspecified:
+            continue
+        if 'ipv6only=off' in options or (listener.version == ip.version and
+                ('default_server' in options or 'default' in options)):
+            return True
+    return False
+
+
 def preflight(host):
+    ip = ipaddress.ip_address(host.strip('[]'))
     if CONFIG.is_symlink() or (CONFIG.exists() and not CONFIG.read_text().startswith(MARKER)):
         sys.exit(f'Đã có cấu hình Nginx khác tại {CONFIG}.')
     if not shutil.which('nginx'):
@@ -45,6 +77,10 @@ def preflight(host):
             for group in re.findall(r'\bserver_name\s+([^;{}]+);', body):
                 if host.strip('[]') in {v.strip('\"\'[]') for v in group.split()}:
                     sys.exit(f'IP đã có virtual host tại {filename}. Hãy chọn IP dành riêng cho Panel.')
+            for directive in re.findall(r'(?:^|(?<=[;{}]))\s*listen\s+([^;{}]+);', body, re.M):
+                if conflicting_https_listener(ip, directive):
+                    sys.exit(f'Listen HTTPS xung đột tại {filename}. '
+                             'Hãy cấu hình chứng chỉ IP trên virtual host đang quản lý listener này.')
 
 
 def validate_pair(ip, cert, key):
@@ -89,18 +125,25 @@ def configure(ip, host, pem, private_key):
         replace(dest/'fullchain.pem', cert.read_bytes(), 0o644)
         replace(dest/'key.pem', key.read_bytes(), 0o600)
     text = (Path(__file__).parent/'nginx.conf.in').read_text().replace('@HOST@', host).replace('@ORIGIN@', origin)
+    # Browsers connecting to an IP generally omit SNI. Select the certificate on
+    # that address family before the HTTP Host header or any location is available.
+    text = text.replace('@IPV4_DEFAULT@', ' default_server' if ip.version == 4 else '')
+    text = text.replace('@IPV6_DEFAULT@', ' default_server' if ip.version == 6 else '')
     text = text.replace('@CERT@', str(dest/'fullchain.pem')).replace('@KEY@', str(dest/'key.pem'))
     previous_conf = CONFIG.read_bytes() if CONFIG.exists() else None
     replace(CONFIG, text.encode(), 0o644)
+    reload_attempted = False
     try:
         run('nginx', '-t')
+        reload_attempted = True
         run('systemctl', 'reload-or-restart', 'nginx')
     except Exception:
         if previous_conf is None:
             CONFIG.unlink(missing_ok=True)
         else:
             replace(CONFIG, previous_conf, 0o644)
-        subprocess.run(['systemctl', 'reload-or-restart', 'nginx'], check=False)
+        if reload_attempted:
+            subprocess.run(['systemctl', 'reload-or-restart', 'nginx'], check=False)
         raise
     replace(state_path, json.dumps(dict(ip=str(ip), id=cert_id, supplied=supplied)).encode(), 0o600)
     replace(ETC/'local.env', f'RUSTPANEL_ORIGIN={origin}\n'.encode(), 0o600)

@@ -65,7 +65,7 @@ Dùng VPS **Debian hoặc Ubuntu có systemd**, CPU `x86_64` hoặc `aarch64`, c
 1. Tải bản phát hành. Thay IP minh họa `203.0.113.10` bằng địa chỉ mà trình duyệt của bạn dùng để tới VPS.
 
    ```sh
-   git clone --depth 1 --branch v0.3.0 https://github.com/nguyenduchoai/rustpanel.git
+   git clone --depth 1 --branch v0.3.1 https://github.com/nguyenduchoai/rustpanel.git
    cd rustpanel
    sudo ./scripts/install-local.sh --ip 203.0.113.10 --user admin
    ```
@@ -73,7 +73,9 @@ Dùng VPS **Debian hoặc Ubuntu có systemd**, CPU `x86_64` hoặc `aarch64`, c
 2. Nhập mật khẩu Panel khi được hỏi. Mật khẩu này độc lập với tài khoản SSH. Trình cài chọn đúng binary cho CPU, đối chiếu SHA-256 và in URL cùng dấu vân tay SHA-256 của chứng chỉ.
 3. Mở `https://203.0.113.10/panel` bằng IP thật và đăng nhập. Mặc định trình cài tạo chứng chỉ tự ký chứa IP. Nếu trình duyệt yêu cầu xác nhận, đối chiếu dấu vân tay với kết quả trên console tin cậy của VPS. Nếu đã có chứng chỉ được trình duyệt tin cậy cho IP, truyền thêm `--cert /đường/dẫn/fullchain.pem --key /đường/dẫn/privkey.pem`. Chạy lại với hai đường dẫn này sau khi gia hạn chứng chỉ riêng.
 
-Khi nâng cấp Panel cục bộ từ v0.2.x, tải tag v0.3.0 vào một thư mục mới và chạy lại trình cài với cùng IP và chứng chỉ đang dùng. Trình cài giữ tài khoản cục bộ hiện có.
+Để nâng một bản cài chuẩn từ v0.2.x hoặc v0.3.0, sao lưu dữ liệu Panel, webroot, database của các site và cấu hình Nginx. Tải tag `v0.3.1` vào thư mục mới rồi chạy lại trình cài với cùng IP. Nếu đang dùng chứng chỉ riêng, truyền lại `--cert` và `--key`. Tài khoản quản trị hiện có được giữ khi nâng cấp.
+
+Từ v0.3.1, vhost của Panel chọn chứng chỉ IP cho cả trình duyệt kết nối bằng IP trực tiếp sau khi VPS có thêm website HTTPS. Nếu Panel và các dịch vụ khác cùng dùng một vhost IP do quản trị viên tự cấu hình, hãy giữ các `location` và đường dẫn gia hạn chứng chỉ trong vhost đó. Cấu hình `default_server` trên listener 443 phục vụ IP và chỉ định chứng chỉ có IP trong SAN. Kiểm tra bằng `nginx -t` trước khi reload, rồi mở cả `https://<IP-VPS>/panel` và từng tên miền HTTPS.
 
 Các lệnh sau kiểm tra trạng thái dịch vụ, đặt lại tài khoản và xem nhật ký trên VPS.
 
@@ -91,7 +93,13 @@ Trong **Cài đặt → Thông báo**, bạn có thể bật hoặc tắt thông
 
 ### Chuyển website từ aaPanel hoặc CyberPanel
 
-Chọn **Website → Nhập từ panel cũ** trên VPS đích, nhập IP, cổng SSH, mật khẩu root của máy nguồn và fingerprint từ console tin cậy. Panel liệt kê các website, domain và database, cho chọn site rồi sao chép, khôi phục và kiểm tra. Bản v0.3.0 hỗ trợ site tĩnh, PHP độc lập và WordPress với một database MySQL/MariaDB cục bộ. WordPress ở đích dùng volume MariaDB riêng. Với cửa hàng đang nhận đơn, tạm dừng ghi ở nguồn trong lượt sao chép cuối. Kiểm tra dữ liệu và HTTPS trước khi mở ghi ở đích. [Phạm vi hỗ trợ, hướng dẫn chuyển, sao lưu và đổi DNS](docs/nhap-tu-panel-cu.md)
+Chọn **Website → Nhập từ panel cũ** trên VPS đích, nhập IP, cổng SSH, mật khẩu root của máy nguồn và fingerprint từ console tin cậy. Panel liệt kê các website, domain và database, cho chọn site rồi sao chép, khôi phục và kiểm tra. RustPanel hỗ trợ site tĩnh, PHP độc lập và WordPress với một database MySQL/MariaDB cục bộ. WordPress ở đích dùng volume MariaDB riêng. Với cửa hàng đang nhận đơn, tạm dừng ghi ở nguồn trong lượt sao chép cuối. Kiểm tra dữ liệu và HTTPS trước khi mở ghi ở đích. [Phạm vi hỗ trợ, hướng dẫn chuyển, sao lưu và đổi DNS](docs/nhap-tu-panel-cu.md)
+
+**WordPress trên v0.3.1.** RustPanel đọc được danh mục site và database của aaPanel Free 8.0.8 khi chúng nằm trong `default.db`. Khi đọc hoặc xuất MySQL/MariaDB, tệp đăng nhập tạm có quyền `0600`. Các tệp lõi tĩnh của WordPress có hạn mức riêng để trình soạn thảo mở được khi trình duyệt tải nhiều CSS và JavaScript cùng lúc. Trang đăng nhập, PHP và REST API tiếp tục dùng hạn mức động.
+
+Với site WordPress đã nhập bằng v0.3.0, sau khi nâng Panel, mở **Website → Quản lý → Triển khai lại** cho từng site. RustPanel áp dụng cấu hình mới vào container web và giữ database cùng volume hiện có. Lần đầu nâng cấu hình có thể gián đoạn web trong lúc thay container.
+
+Hai lượt nhập thử từ aaPanel Free 8.0.8 và CyberPanel 3.0.21 đã khôi phục đủ 12 bảng MariaDB trên mỗi site. Nội dung bài viết, bản nháp, 10 tệp ảnh và quyền của bốn tài khoản khớp nguồn. [Kết quả thử và cách kiểm tra site sau khi chuyển](docs/nhap-tu-panel-cu.md#wordpress-trên-aapanel-free-và-cyberpanel)
 
 ### Đưa website đầu tiên lên VPS
 

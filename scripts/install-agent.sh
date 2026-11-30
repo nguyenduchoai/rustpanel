@@ -213,22 +213,30 @@ echo "    SHA-256 hợp lệ: ${ACTUAL_SHA}"
 
 # ---------------------------------------------------------------------------
 log "[6/10] Gia cố Nginx: ẩn phiên bản, rate limit theo IP..."
-cat >/etc/nginx/conf.d/00-xgo-security.conf <<'EOF'
-# XGO Panel — cấu hình bảo mật chung (http context)
+policy_agent=/usr/local/bin/mpn-agent
+if [ "$INSTALL_MODE" = local ]; then policy_agent=/usr/local/lib/rustpanel/mpn-agent; fi
+if "$policy_agent" help | grep -q 'install-wordpress-rate-policy'; then
+  "$policy_agent" install-wordpress-rate-policy || die "Nginx từ chối chính sách rate limit"
+elif [ "$INSTALL_MODE" = cloud ]; then
+  # Older Cloud installations supply their own agent binary. Preserve their site limits.
+  if [ ! -e /etc/nginx/conf.d/00-xgo-security.conf ] && [ ! -L /etc/nginx/conf.d/00-xgo-security.conf ]; then
+    cat >/etc/nginx/conf.d/00-xgo-security.conf <<'EOF'
 server_tokens off;
 limit_req_zone $binary_remote_addr zone=xgo_per_ip:10m rate=20r/s;
 limit_conn_zone $binary_remote_addr zone=xgo_conn_per_ip:10m;
 limit_req_status 429;
 limit_conn_status 429;
 EOF
-cat >/etc/nginx/xgo-snippets/ratelimit.conf <<'EOF'
-# XGO Panel — giới hạn tần suất cho từng site (được include trong server block)
+  fi
+  if [ ! -e /etc/nginx/xgo-snippets/ratelimit.conf ] && [ ! -L /etc/nginx/xgo-snippets/ratelimit.conf ]; then
+    cat >/etc/nginx/xgo-snippets/ratelimit.conf <<'EOF'
 limit_req zone=xgo_per_ip burst=80 nodelay;
 limit_conn xgo_conn_per_ip 60;
 EOF
-if ! nginx -t >/dev/null 2>&1; then
-  warn "Cấu hình rate limit làm nginx -t lỗi — gỡ bỏ"
-  rm -f /etc/nginx/conf.d/00-xgo-security.conf /etc/nginx/xgo-snippets/ratelimit.conf
+  fi
+  nginx -t || die "Nginx từ chối cấu hình giới hạn của Cloud Agent"
+else
+  die "Binary Agent không hỗ trợ chính sách Nginx của bản cài cục bộ này"
 fi
 
 WAF_STATUS="off"

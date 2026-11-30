@@ -1,12 +1,13 @@
 use mpn_protocol::{RuntimeConfig, SiteConfig, SslMode, ValidationError};
 
 pub fn render_nginx_vhost(site: &SiteConfig) -> Result<String, ValidationError> {
-    render_vhost(site, None)
+    render_vhost(site, None, false)
 }
 
 pub(crate) fn render_vhost(
     site: &SiteConfig,
     web: Option<(u16, &str, &str)>,
+    imported_wordpress: bool,
 ) -> Result<String, ValidationError> {
     site.validate()?;
 
@@ -21,6 +22,7 @@ pub(crate) fn render_vhost(
         format!("    add_header X-MPN-Generation {token} always;\n    proxy_hide_header X-MPN-Generation;\n")
     });
     let server_names = site.hostnames.join(" ");
+    let wordpress = super::wordpress::locations(&site.runtime, imported_wordpress);
     let tls_enabled = !matches!(site.ssl_mode, SslMode::None);
     let mut blocks = Vec::new();
 
@@ -164,7 +166,7 @@ pub(crate) fn render_vhost(
          \x20   add_header X-Frame-Options \"SAMEORIGIN\" always;\n\
          \x20   add_header X-Content-Type-Options \"nosniff\" always;\n\
          \x20   add_header Referrer-Policy \"strict-origin-when-cross-origin\" always;\n\
-         {speed_snippet}\n\
+         {wordpress}{speed_snippet}\n\
          {routing_snippet}\n\n\
          \x20   location ~ /\\.(?!well-known) {{\n\
          \x20       deny all;\n\

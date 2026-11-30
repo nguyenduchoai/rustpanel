@@ -7,7 +7,7 @@
 //! - Các thao tác thay đổi hệ thống được tuần tự hoá bằng mutex (không chạy chồng nhau).
 
 use crate::{
-    build_site_plan, control_site_service_exec, delete_site_file_safe, is_real_system_execution,
+    control_site_service_exec, delete_site_file_safe, is_real_system_execution,
     remove_site_transactional, security, write_site_file_safe,
 };
 use mpn_protocol::{RootRequest, RootResponse, ROOT_SOCKET_MAX_REQUEST_BYTES};
@@ -356,7 +356,8 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
                 if local.is_some() {
                     crate::imported_site::control(site, &mpn_protocol::ServiceAction::Start)?;
                 }
-                let plan = build_site_plan(site).map_err(|e| e.to_string())?;
+                let wordpress = local.is_some() && crate::imported_site::is_wordpress(site)?;
+                let plan = crate::executor::build_site_plan_with_import(site, wordpress).map_err(|e| e.to_string())?;
                 crate::executor::execute_site_plan(
                     &plan,
                     dotenv_content
@@ -372,7 +373,8 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
                 )
             }
             RootRequest::ImportLocalSite { .. } => {
-                let plan = build_site_plan(site).map_err(|e| e.to_string())?;
+                let wordpress = local.is_some() && crate::imported_site::is_wordpress(site)?;
+                let plan = crate::executor::build_site_plan_with_import(site, wordpress).map_err(|e| e.to_string())?;
                 crate::executor::execute_site_plan(&plan, None, true)?;
                 ("Imported files, database and web route verified".into(),
                  Some(serde_json::json!({"site_health":"running"})))

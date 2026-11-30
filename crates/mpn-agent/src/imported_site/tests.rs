@@ -122,3 +122,40 @@ fn generated_project_keeps_database_private_and_never_runs_imported_compose_or_p
     }
     std::fs::remove_dir_all(temp).unwrap();
 }
+
+#[test]
+fn legacy_wordpress_origin_upgrade_adds_only_a_web_mount_and_is_idempotent() {
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    std::fs::create_dir(&dir).unwrap();
+    let project = Project::new(&dir, Uuid::new_v4(), Uuid::new_v4());
+    project.write_config(&manifest("wordpress"), 12457).unwrap();
+    let mount = super::wordpress_origin::ASSETS;
+    let fresh = std::fs::read_to_string(dir.join("compose.yaml")).unwrap();
+    assert_eq!(fresh.matches(mount).count(), 1);
+    let original = fresh.replace(mount, "");
+    std::fs::write(dir.join("compose.yaml"), &original).unwrap();
+    std::fs::remove_file(dir.join("wordpress-core.conf")).unwrap();
+    let base = std::fs::read(dir.join("apache.conf")).unwrap();
+    assert_eq!(
+        project.configure_core_files().unwrap().as_deref(),
+        Some(original.as_str())
+    );
+    let after = std::fs::read_to_string(dir.join("compose.yaml")).unwrap();
+    assert_eq!(after.replace(mount, ""), original);
+    assert_eq!(after.matches(mount).count(), 1);
+    assert_eq!(std::fs::read(dir.join("apache.conf")).unwrap(), base);
+    assert_eq!(project.configure_core_files().unwrap(), None);
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        dir.join("wordpress-core.conf"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    std::fs::write(dir.join("wordpress-core.conf"), "custom").unwrap();
+    assert!(project.configure_core_files().is_err());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("compose.yaml")).unwrap(),
+        after
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
