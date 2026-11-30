@@ -1,3 +1,5 @@
+mod backup;
+pub(crate) use backup::stage_backup;
 mod capacity;
 mod containers;
 mod database;

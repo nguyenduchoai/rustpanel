@@ -11,6 +11,7 @@
   <script src="/panel/assets/app.js" defer></script>
   <script src="/panel/assets/settings.js" defer></script>
   <script src="/panel/assets/migrations.js" defer></script>
+  <script src="/panel/assets/backups.js" defer></script>
 </head>
 <body>
   <noscript>Hãy bật JavaScript để đăng nhập và quản trị VPS bằng RustPanel.</noscript>
@@ -76,7 +77,7 @@
       </section>
 
       <section id="websites" aria-labelledby="websites-title">
-        <div class="section-heading"><div><h2 id="websites-title">Website <span id="site-count" class="count"></span></h2><p class="muted">Trạng thái ghi nhận sau thao tác gần nhất.</p></div><div class="heading-actions"><button type="button" class="button secondary" id="open-import">Nhập từ panel cũ</button><button type="button" id="new-site" class="button primary"><span aria-hidden="true">＋</span> Tạo website</button></div></div>
+        <div class="section-heading"><div><h2 id="websites-title">Website <span id="site-count" class="count"></span></h2><p class="muted">Trạng thái ghi nhận sau thao tác gần nhất.</p></div><div class="heading-actions"><button type="button" class="button secondary" id="open-backups">Sao lưu</button><button type="button" class="button secondary" id="open-import">Nhập từ panel cũ</button><button type="button" id="new-site" class="button primary"><span aria-hidden="true">＋</span> Tạo website</button></div></div>
         <div class="site-panel">
           <div id="site-search-wrap" class="search-wrap" hidden><label for="site-search">Tìm website</label><input id="site-search" type="search" placeholder="Tên website hoặc tên miền" autocomplete="off"></div>
           <div id="site-columns" class="site-columns" aria-hidden="true" hidden><span>Website / tên miền</span><span>Loại website</span><span>Trạng thái</span><span></span></div>
@@ -88,6 +89,28 @@
       <p id="dashboard-status" class="notice" role="status" hidden></p>
     </main>
   </div>
+
+  <dialog id="backups-dialog" aria-labelledby="backups-title">
+    <div class="dialog-heading"><h2 id="backups-title">Sao lưu website</h2><button type="button" class="close" data-close aria-label="Đóng sao lưu">×</button></div>
+    <div class="manage-body">
+      <p id="backup-config-message" class="hint" role="status"></p>
+      <div class="form-grid"><label>Website<select id="backup-site"></select></label><label>Kho sao lưu<select id="backup-profile"></select></label></div>
+      <p id="backup-source-hint" class="hint" hidden></p>
+      <div class="heading-actions"><button type="button" id="backup-now" class="button primary" disabled>Sao lưu ngay</button><button type="button" id="backup-list" class="button secondary" disabled>Xem bản sao trong kho</button></div>
+      <form id="backup-restore-form" class="field-group form-stack" hidden>
+        <label>Bản sao cần khôi phục<select id="backup-snapshot" required></select></label>
+        <p class="hint">RustPanel khôi phục vào thư mục mới trên VPS. Đường dẫn xuất hiện trong lịch sử khi hoàn tất.</p>
+        <button type="submit" class="button secondary">Khôi phục ra thư mục riêng</button>
+      </form>
+      <form id="backup-schedule-form" class="field-group form-stack">
+        <label>Giờ sao lưu hằng ngày (UTC)<input id="backup-hour" type="number" inputmode="numeric" min="0" max="23" step="1" value="20" required></label>
+        <div><button type="submit" id="backup-save-schedule" class="button secondary" disabled>Lưu lịch</button></div>
+      </form>
+      <ul id="backup-schedules" class="import-history" aria-label="Lịch đã bật"></ul>
+      <p id="backup-status" class="notice" role="status" hidden></p>
+      <section aria-labelledby="backup-history-title"><h3 id="backup-history-title">Lịch sử sao lưu và khôi phục</h3><ul id="backup-history" class="import-history"></ul><p id="backup-empty" class="hint">Chưa có lượt sao lưu hoặc khôi phục.</p></section>
+    </div>
+  </dialog>
 
   <dialog id="import-dialog" aria-labelledby="import-title">
     <div class="dialog-heading"><h2 id="import-title">Nhập từ panel cũ</h2><button type="button" class="close" data-close aria-label="Đóng">×</button></div>

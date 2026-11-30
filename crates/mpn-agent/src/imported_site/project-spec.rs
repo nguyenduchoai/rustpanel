@@ -3,7 +3,7 @@ use mpn_protocol::ImportManifest;
 
 const STATIC_IMAGE: &str =
     "nginx:alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae";
-const PHP_IMAGE: &str = "wordpress:php8.3-apache@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5";
+pub(super) const PHP_IMAGE: &str = "wordpress:php8.3-apache@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5";
 const DB_IMAGE: &str =
     "mariadb:10.11@sha256:aed943ea1f5904cc600bc1459fb25fe09b1a4cf76b6c1ef9a65af57a8b9f1738";
 

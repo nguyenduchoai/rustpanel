@@ -1,4 +1,5 @@
 mod auth;
+mod backups;
 mod cookies;
 mod credentials;
 #[path = "http-error.rs"]
@@ -83,6 +84,10 @@ async fn main() -> ExitCode {
     let result = match args.as_slice() {
         [] => serve().await,
         [cmd] if cmd == "serve" => serve().await,
+        [cmd] if cmd == "--backup-format-version" => {
+            println!("{}", mpn_protocol::backup::BACKUP_FORMAT_VERSION);
+            Ok(())
+        }
         [cmd] if matches!(cmd.as_str(), "--help" | "-h") => {
             println!("{HELP}");
             Ok(())

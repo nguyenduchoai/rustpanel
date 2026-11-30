@@ -15,6 +15,22 @@ pub const ROOT_SOCKET_MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RootRequest {
     Ping,
+    BackupTargets,
+    QueryBackupJob {
+        operation_id: uuid::Uuid,
+    },
+    BackupSnapshots {
+        profile: String,
+        site: String,
+        owner_id: uuid::Uuid,
+    },
+    BackupJob {
+        operation_id: uuid::Uuid,
+        profile: String,
+        site: SiteConfig,
+        owner_id: uuid::Uuid,
+        action: crate::BackupAction,
+    },
     SiteOperation {
         operation_id: uuid::Uuid,
         command: Box<RootRequest>,

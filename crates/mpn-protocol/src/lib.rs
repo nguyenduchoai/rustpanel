@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod docker;
 pub mod fm;
 pub mod local_site;
@@ -8,6 +9,7 @@ pub mod security;
 pub mod site;
 pub mod tunnel;
 
+pub use backup::{BackupAction, BackupSnapshot};
 pub use docker::{
     validate_user_compose_security, DockerContainerInfo, DockerEngineStatus, DockerImageInfo,
     DockerOp, IsolationEngine,

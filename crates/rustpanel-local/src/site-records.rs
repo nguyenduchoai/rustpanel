@@ -150,6 +150,16 @@ impl Entry {
         })
     }
 
+    pub(super) fn supports_backup(&self) -> bool {
+        self.deployed()
+            && (self.import_job.is_some()
+                || matches!(
+                    self.config.runtime,
+                    mpn_protocol::RuntimeConfig::Static { .. }
+                        | mpn_protocol::RuntimeConfig::Proxy { .. }
+                ))
+    }
+
     pub(super) fn summary(&self, op: &Operation) -> SiteSummary {
         SiteSummary {
             name: self.config.name.clone(),

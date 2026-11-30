@@ -77,6 +77,27 @@ impl SiteManager {
         self.store.directory()
     }
 
+    pub(crate) fn backup_sources(&self) -> Result<Vec<String>, SiteError> {
+        self.store.read(|registry| {
+            Ok(registry
+                .sites
+                .values()
+                .filter(|site| site.supports_backup())
+                .map(|site| site.config.name.clone())
+                .collect())
+        })
+    }
+
+    pub(crate) fn backup_source(&self, name: &str) -> Result<(Uuid, SiteConfig), SiteError> {
+        self.store.read(|registry| {
+            let entry = registry.sites.get(name).ok_or_else(SiteError::missing)?;
+            if !entry.supports_backup() {
+                return Err(SiteError::new(422, "Chọn website tĩnh, website đã nhập hoặc reverse proxy PostgreSQL đã được triển khai thành công."));
+            }
+            Ok((entry.owner_id, entry.config.clone()))
+        })
+    }
+
     pub(crate) fn check_available(&self, site: &SiteConfig) -> Result<(), SiteError> {
         local_site::validate(site).map_err(|e| SiteError::new(400, e))?;
         if self.protects_panel(site) {

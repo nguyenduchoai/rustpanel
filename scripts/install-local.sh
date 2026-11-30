@@ -4,9 +4,9 @@ set -euo pipefail
 umask 077
 release=v0.3.1
 base=$(cd -- "$(dirname -- "$0")" && pwd -P)
-ip= user=admin cert= key= bin_dir= password_stdin=0
+ip= user=admin cert= key= bin_dir= password_stdin=0 with_backups=0
 usage() {
-  echo 'Usage: sudo scripts/install-local.sh --ip IP [--user admin] [--cert fullchain.pem --key privkey.pem] [--bin-dir DIRECTORY] [--password-stdin]'
+  echo 'Usage: sudo scripts/install-local.sh --ip IP [--user admin] [--cert fullchain.pem --key privkey.pem] [--bin-dir DIRECTORY] [--password-stdin] [--with-backups]'
 }
 while (($#)); do
   case "$1" in
@@ -16,6 +16,7 @@ while (($#)); do
       case "$1" in --ip) ip=$2 ;; --user) user=$2 ;; --cert) cert=$2 ;; --key) key=$2 ;; --bin-dir) bin_dir=$2 ;; esac
       shift 2 ;;
     --password-stdin) password_stdin=1; shift ;;
+    --with-backups) with_backups=1; shift ;;
     *) usage >&2; exit 2 ;;
   esac
 done
@@ -62,6 +63,12 @@ for name in sys.argv[2:]:
         sys.exit(f'Binary không đúng kiến trúc Linux: {name}')
 PY
 chmod 0755 "$tmp/mpn-agent" "$tmp/rustpanel-local"
+if ((with_backups)); then
+  for bin in mpn-agent rustpanel-local; do
+    [[ $("$tmp/$bin" --backup-format-version) == 1 ]] || fail 'Hai binary cần hỗ trợ Sao lưu. Với nhánh phát triển, hãy build rồi truyền --bin-dir.'
+  done
+  bash "$base/install-backup-engine.sh"
+fi
 getent group rustpanel-account >/dev/null || groupadd --system rustpanel-account
 # Only this service unit receives the supplementary group. Parent traversal does
 # not grant access to the TLS private key or the root-only environment file.

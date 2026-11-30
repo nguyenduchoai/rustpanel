@@ -1,6 +1,6 @@
 use super::*;
 
-async fn sign_in(app: &Router, password: &str) -> (String, String) {
+pub(super) async fn sign_in(app: &Router, password: &str) -> (String, String) {
     let r = request(
         app,
         Method::POST,

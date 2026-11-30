@@ -135,6 +135,28 @@ fn ensure_new_site(site: &SiteConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Reading history also requires a claim, even if the site's application or DB is offline.
+pub(crate) fn check_backup_owner(name: &str, owner: Uuid) -> Result<(), String> {
+    let refused = || "Không xác minh được chủ sở hữu website trên VPS.".to_owned();
+    if owner.is_nil() || !mpn_protocol::site::is_valid_site_name(name) {
+        return Err(refused());
+    }
+    let dir = Path::new(CLAIMS);
+    crate::site_binding::secure_parent(dir).map_err(|_| refused())?;
+    let claim_path = dir.join(format!("{name}.json"));
+    let meta = fs::symlink_metadata(&claim_path).map_err(|_| refused())?;
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o077 != 0 || meta.len() > 65536 {
+        return Err(refused());
+    }
+    let claim: Claim = serde_json::from_slice(&fs::read(claim_path).map_err(|_| refused())?)
+        .map_err(|_| refused())?;
+    if claim.name == name && claim.owner == owner {
+        Ok(())
+    } else {
+        Err(refused())
+    }
+}
+
 /// Runs under the helper's mutation lock, before adopting any Unix account, directory or vhost.
 pub(crate) fn authorize(
     site: &SiteConfig,

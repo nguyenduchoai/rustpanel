@@ -71,6 +71,21 @@ impl SiteManager {
         })
     }
 
+    pub(crate) fn record_backup_issue(
+        &self,
+        id: Uuid,
+        site: &str,
+        detail: &str,
+    ) -> Result<(), SiteError> {
+        self.store.update(|state| {
+            let changed =
+                state
+                    .inbox
+                    .push(Category::Website, Some(id), format!("{site} · {detail}"));
+            Ok(((), changed))
+        })
+    }
+
     pub(super) async fn monitor_helper(&self) -> Result<(), SiteError> {
         {
             let mut last = self

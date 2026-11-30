@@ -67,7 +67,7 @@ async fn overview(State(ops): State<Arc<Operations>>) -> Result<Json<Overview>, 
     }))
 }
 
-fn idempotency_key(headers: &HeaderMap) -> Result<Option<Uuid>, ApiError> {
+pub(crate) fn idempotency_key(headers: &HeaderMap) -> Result<Option<Uuid>, ApiError> {
     if !headers.contains_key("idempotency-key") {
         return Ok(None);
     }
@@ -111,7 +111,7 @@ pub fn router(
 ) -> Router {
     let operations = Arc::new(Operations {
         sites: sites.clone(),
-        root_socket,
+        root_socket: root_socket.clone(),
         telemetry: Mutex::new(None),
     });
     let protected = Router::new()
@@ -126,6 +126,7 @@ pub fn router(
                 .with_state(operations),
         )
         .merge(crate::settings::routes(auth.clone(), sites.clone()))
+        .merge(crate::backups::routes(sites.clone(), root_socket))
         .merge(crate::migrations::routes(sites))
         .route_layer(middleware::from_fn_with_state(
             auth.clone(),
@@ -161,6 +162,15 @@ pub fn router(
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/migrations.js"),
+                )
+            }),
+        )
+        .route(
+            "/panel/assets/backups.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/backups.js"),
                 )
             }),
         )

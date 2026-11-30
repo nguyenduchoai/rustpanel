@@ -107,6 +107,12 @@ Trong Panel, mở biểu mẫu tạo website, nhập tên site và tên miền, 
 
 Khi triển khai lại từ Git, Panel chỉ cập nhật theo kiểu fast-forward. Nếu bạn đã sửa file được Git theo dõi ngay trên VPS hoặc lịch sử nhánh đã rẽ, Panel dừng để bạn có thể sao lưu hoặc xử lý thay đổi. Panel kiểm tra phản hồi của website trước khi báo triển khai thành công. Định danh và trạng thái của các site cục bộ nằm trong `/var/lib/rustpanel-local`, tài khoản và chứng chỉ đăng nhập trong `/etc/rustpanel`. Khi sao lưu, giữ cả hai thư mục này, `/etc/mpn`, cấu hình Nginx và dữ liệu riêng của website hoặc cơ sở dữ liệu.
 
+## Sao lưu website từ /panel
+
+Trên nhánh phát triển, mở **Website → Sao lưu** để tạo bản sao mã hóa, đặt lịch hằng ngày, xem lịch sử và khôi phục một phiên bản vào thư mục riêng. Tính năng chạy ngay trên VPS với công cụ **rustic** viết bằng Rust. Tài khoản Community cục bộ dùng được cả kho trên đĩa và kho ngoài VPS. Bản phát hành v0.3.1 có trước tính năng này. [Cài đặt, cấu hình kho và diễn tập khôi phục](docs/sao-luu-website.md)
+
+Với WordPress nhập từ aaPanel hoặc CyberPanel, mỗi bản sao gồm tệp web, ảnh, cấu hình triển khai và bản dump MariaDB nhất quán. Ứng dụng Docker Compose có PostgreSQL riêng được hỗ trợ qua ánh xạ thư mục app và volume database. Khi khôi phục, Panel kiểm tra SHA-256, quyền và chủ sở hữu tệp trước khi trả đường dẫn kết quả. [Công cụ rustic](https://github.com/rustic-rs/rustic)
+
 ## Quản lý nhiều VPS bằng XGO Cloud (tùy chọn)
 
 Trên `/panel` của XGO Cloud, chọn **Thêm VPS Mới (SSH)**, nhập IP, cổng SSH, mật khẩu `root`, rồi chọn **Cài đặt Agent & Ghép nối Tunnel**. Để điền ô fingerprint SSH, lấy giá trị `SHA256:…` từ console của nhà cung cấp bằng `ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub`. Cloud cấp mã riêng cho VPS. Dịch vụ `mpn-agent` kết nối ra ngoài qua WSS và VPS hiện **Online** khi ghép nối thành công. [Script ghép nối Cloud](scripts/install-agent.sh)

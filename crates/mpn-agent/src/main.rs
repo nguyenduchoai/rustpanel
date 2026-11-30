@@ -39,6 +39,7 @@ async fn main() {
     }
 
     match mode {
+        "--backup-format-version" => println!("{}", mpn_protocol::backup::BACKUP_FORMAT_VERSION),
         "daemon" => run_daemon().await,
         "mcp" => run_mcp_stdio_bridge().await,
         "root" => {

@@ -125,3 +125,6 @@ mod session_http_tests;
 
 #[path = "settings-http-tests.rs"]
 mod settings_http_tests;
+
+#[path = "backups-http-tests.rs"]
+mod backups_http_tests;
