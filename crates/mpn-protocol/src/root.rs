@@ -38,6 +38,12 @@ pub enum RootRequest {
         #[serde(default)]
         dotenv_expected_sha256: Option<String>,
     },
+    /// Restore only this local registration's staged migration. The helper derives all paths
+    /// from the job UUID and never accepts a compose definition, executable or host path.
+    ImportLocalSite {
+        site: SiteConfig,
+        job_id: uuid::Uuid,
+    },
     RemoveSite {
         site: SiteConfig,
         purge_files: bool,

@@ -23,7 +23,7 @@ fn brute_force_window_expires_and_revoked_or_expired_sessions_fail() {
         matches!(auth.register_attempt(now, Some(another)), Err(e) if e.status == StatusCode::TOO_MANY_REQUESTS)
     );
     assert!(auth.register_attempt(now + ATTEMPT_WINDOW, None).is_ok());
-    let session = auth.issue(None).unwrap();
+    let session = auth.issue(&auth.account().unwrap(), None).unwrap();
     let mut headers = HeaderMap::new();
     headers.insert(
         header::COOKIE,
@@ -32,7 +32,9 @@ fn brute_force_window_expires_and_revoked_or_expired_sessions_fail() {
             .unwrap(),
     );
     assert!(auth.get(&headers).is_ok());
-    let next = auth.issue(Some(&session.id)).unwrap();
+    let next = auth
+        .issue(&auth.account().unwrap(), Some(&session.id))
+        .unwrap();
     assert!(auth.get(&headers).is_err());
     let cookie = format!("__Host-rustpanel_session={}", next.id);
     headers.insert(
@@ -49,4 +51,27 @@ fn brute_force_window_expires_and_revoked_or_expired_sessions_fail() {
         .unwrap()
         .expires = now;
     assert!(auth.get(&headers).is_err());
+}
+
+#[test]
+fn pending_old_login_and_old_cookies_stay_revoked_after_observing_cli_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("account");
+    set_password(&path, "admin", b"original test passphrase".as_slice()).unwrap();
+    let initial = std::fs::read(&path).unwrap();
+    let verified = Account::load(&path).unwrap();
+    let auth = Auth::new(Account::load(&path).unwrap());
+    let session = auth.issue(&verified, None).unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::COOKIE,
+        format!("__Host-rustpanel_session={}", session.id)
+            .parse()
+            .unwrap(),
+    );
+    set_password(&path, "admin", b"replacement test passphrase".as_slice()).unwrap();
+    assert!(matches!(auth.issue(&verified, None), Err(e) if e.status == StatusCode::UNAUTHORIZED));
+    assert!(matches!(auth.get(&headers), Err(e) if e.status == StatusCode::UNAUTHORIZED));
+    std::fs::write(&path, initial).unwrap();
+    assert!(matches!(auth.get(&headers), Err(e) if e.status == StatusCode::UNAUTHORIZED));
 }

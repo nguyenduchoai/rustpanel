@@ -211,7 +211,7 @@ pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
             let _guard = exec_lock.lock().unwrap_or_else(|p| p.into_inner());
             apply_site_command(&command)
         }
-        RootRequest::LocalSiteCommand { .. } => RootResponse::err("Local site changes require an operation receipt"),
+        RootRequest::LocalSiteCommand { .. } | RootRequest::ImportLocalSite { .. } => RootResponse::err("Local site changes require an operation receipt"),
         RootRequest::Docker { op } => {
             let mutating = !matches!(
                 op,
@@ -309,7 +309,7 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
     let result = (|| -> Result<RootResponse, String> {
         let (cmd, local) = match cmd {
             RootRequest::LocalSiteCommand { owner_id, create, command } => {
-                if !matches!(command.as_ref(), RootRequest::DeploySite { dotenv_content: None, dotenv_expected_sha256: None, .. } | RootRequest::ControlSiteService { .. }) {
+                if !matches!(command.as_ref(), RootRequest::DeploySite { dotenv_content: None, dotenv_expected_sha256: None, .. } | RootRequest::ControlSiteService { .. } | RootRequest::ImportLocalSite { .. }) {
                     return Err("Unsupported local site command".into());
                 }
                 (command.as_ref(), Some((*owner_id, *create)))
@@ -318,6 +318,7 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
         };
         let site = match cmd {
             RootRequest::DeploySite { site, .. }
+            | RootRequest::ImportLocalSite { site, .. }
             | RootRequest::RemoveSite { site, .. }
             | RootRequest::ControlSiteService { site, .. }
             | RootRequest::WriteSiteFile { site, .. }
@@ -331,8 +332,19 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
                 "Live root helper required; dry-run cannot acknowledge a site mutation".into(),
             );
         }
-        let deploy = matches!(cmd, RootRequest::DeploySite { .. });
+        let deploy = matches!(cmd, RootRequest::DeploySite { .. } | RootRequest::ImportLocalSite { .. });
+        let import = if let RootRequest::ImportLocalSite { job_id, .. } = cmd {
+            let (owner, true) = local.ok_or("A local site registration is required for import")? else {
+                return Err("Import requires the initial local site registration".into());
+            };
+            mpn_protocol::local_site::validate(site)?;
+            crate::imported_site::check_registration(site, *job_id, owner)?;
+            Some((*job_id,owner))
+        } else { None };
         crate::local_ownership::authorize(site, local, deploy)?;
+        if let Some((job,owner)) = import {
+            crate::imported_site::prepare(site,job,owner)?;
+        }
         crate::site_binding::authorize(site, deploy)?;
         crate::web_rollout::recover(site)?;
         let (msg, data) = match cmd {
@@ -341,6 +353,9 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
                 dotenv_expected_sha256,
                 ..
             } => {
+                if local.is_some() {
+                    crate::imported_site::control(site, &mpn_protocol::ServiceAction::Start)?;
+                }
                 let plan = build_site_plan(site).map_err(|e| e.to_string())?;
                 crate::executor::execute_site_plan(
                     &plan,
@@ -356,6 +371,12 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
                     ),
                 )
             }
+            RootRequest::ImportLocalSite { .. } => {
+                let plan = build_site_plan(site).map_err(|e| e.to_string())?;
+                crate::executor::execute_site_plan(&plan, None, true)?;
+                ("Imported files, database and web route verified".into(),
+                 Some(serde_json::json!({"site_health":"running"})))
+            }
             RootRequest::RemoveSite { purge_files, .. } => {
                 remove_site_transactional(site, *purge_files, true)?;
                 (
@@ -364,7 +385,13 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
                 )
             }
             RootRequest::ControlSiteService { action, .. } => {
+                if local.is_some() && !matches!(action,mpn_protocol::ServiceAction::Stop) {
+                    crate::imported_site::control(site,action)?;
+                }
                 let msg = control_site_service_exec(site, action.clone(), true)?;
+                if local.is_some() && matches!(action,mpn_protocol::ServiceAction::Stop) {
+                    crate::imported_site::control(site,action)?;
+                }
                 let health = if matches!(action, mpn_protocol::ServiceAction::Stop) {
                     "stopped"
                 } else {

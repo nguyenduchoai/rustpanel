@@ -122,3 +122,6 @@ async fn api_requires_session_and_binds_to_canonical_host_and_origin() {
 
 #[path = "session-http-tests.rs"]
 mod session_http_tests;
+
+#[path = "settings-http-tests.rs"]
+mod settings_http_tests;

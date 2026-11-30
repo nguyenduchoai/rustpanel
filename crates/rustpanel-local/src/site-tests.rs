@@ -240,3 +240,105 @@ async fn missing_or_corrupt_state_is_never_replaced_or_dispatched() {
         assert_eq!(path.exists(), corrupt);
     }
 }
+
+#[tokio::test]
+async fn notifications_follow_real_receipts_preferences_read_state_and_helper_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("helper.sock");
+    let app = manager(dir.path(), &socket).unwrap();
+    app.reconcile().await.unwrap();
+    app.reconcile().await.unwrap();
+    let view = |s: &SiteManager| serde_json::to_value(s.settings().unwrap()).unwrap();
+    assert_eq!(view(&app)["unread"], 1);
+    assert_eq!(view(&app)["notifications"][0]["category"], "server");
+    drop(app);
+    let app = manager(dir.path(), &socket).unwrap();
+    let _helper = Helper::listen(&socket);
+    app.reconcile().await.unwrap();
+    assert_eq!(view(&app)["unread"], 2);
+    let config = site("demo", "demo.example.com", 4555);
+    let key = Uuid::new_v4();
+    assert_eq!(
+        app.create(config.clone(), Some(key)).await.unwrap().status,
+        "running"
+    );
+    app.create(config, Some(key)).await.unwrap();
+    assert_eq!(view(&app)["unread"], 3);
+    assert_eq!(view(&app)["notifications"][0]["category"], "website");
+    let first: Uuid = serde_json::from_value(view(&app)["notifications"][0]["id"].clone()).unwrap();
+    app.mark_read(&[first]).unwrap();
+    let job = Uuid::new_v4();
+    app.record_migration(job, "migrated.example", true).unwrap();
+    app.record_migration(job, "migrated.example", true).unwrap();
+    assert_eq!(view(&app)["unread"], 3);
+    let muted = serde_json::json!({"website": false, "migration": false, "server": false});
+    app.update_preferences(serde_json::from_value(muted.clone()).unwrap())
+        .unwrap();
+    app.action("demo", "stop", None).await.unwrap();
+    app.record_migration(Uuid::new_v4(), "other", false)
+        .unwrap();
+    drop(app);
+    let app = manager(dir.path(), &socket).unwrap();
+    let saved = view(&app);
+    assert_eq!(saved["notifications"].as_array().unwrap().len(), 4);
+    assert_eq!(saved["unread"], 3);
+    assert_eq!(saved["preferences"], muted);
+}
+
+#[tokio::test]
+async fn imported_site_retries_preserve_job_and_https_is_recorded_only_on_success() {
+    let dir = dir();
+    let sock = dir.path().join("root.sock");
+    let helper = Helper::listen(&sock);
+    let api = manager(dir.path(), &sock).unwrap();
+    let site = site("imported", "app.example.com", 21480);
+    let job = Uuid::new_v4();
+    helper.journal.lock().unwrap().next_result = Some(
+        serde_json::json!({"status":"completed","result":{"success":false,"message":"failed archive check"}}),
+    );
+    assert_eq!(
+        api.import(site.clone(), job).await.unwrap().status,
+        "failed"
+    );
+    assert_eq!(
+        api.create(site.clone(), Some(job))
+            .await
+            .unwrap_err()
+            .status,
+        409
+    );
+    assert_eq!(
+        api.action("imported", "redeploy", None)
+            .await
+            .unwrap()
+            .status,
+        "running"
+    );
+    let out = api.imported_status(job).unwrap().unwrap();
+    assert!(out.imported);
+    assert_eq!(out.root_dir, "/var/lib/mpn/imported-sites/imported/web");
+    helper.journal.lock().unwrap().next_result = Some(
+        serde_json::json!({"status":"completed","result":{"success":false,"message":"ACME DNS validation failed"}}),
+    );
+    assert_eq!(
+        api.action("imported", "enable-https", None)
+            .await
+            .unwrap()
+            .ssl_mode,
+        mpn_protocol::SslMode::None
+    );
+    assert_eq!(
+        api.action("imported", "enable-https", None)
+            .await
+            .unwrap()
+            .ssl_mode,
+        mpn_protocol::SslMode::LetsEncrypt
+    );
+    assert_eq!(
+        api.action("imported", "enable-https", None)
+            .await
+            .unwrap_err()
+            .status,
+        409
+    );
+}

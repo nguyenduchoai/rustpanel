@@ -75,6 +75,7 @@ impl Helper {
                     let response = {
                         let mut j = state.lock().unwrap();
                         match req {
+                            RootRequest::Ping => RootResponse::ok("online"),
                             RootRequest::QueryOperation { operation_id } => RootResponse {
                                 data: Some(
                                     j.receipts.get(&operation_id).cloned().unwrap_or_else(
@@ -101,6 +102,7 @@ impl Helper {
                                         dotenv_expected_sha256: None,
                                         ..
                                     } => "running",
+                                    RootRequest::ImportLocalSite { .. } => "running",
                                     RootRequest::ControlSiteService {
                                         action: ServiceAction::Stop,
                                         ..

@@ -3,9 +3,12 @@ mod cookies;
 mod credentials;
 #[path = "http-error.rs"]
 mod http_error;
+mod import_source;
 mod listener;
+mod migrations;
 mod origin;
 mod server;
+mod settings;
 mod sites;
 
 #[cfg(test)]
@@ -25,8 +28,7 @@ use std::{env, io, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 const HELP: &str = "rustpanel-local [serve]\n\
     Serve /panel/ to Nginx on /run/rustpanel-local/panel.sock. Set RUSTPANEL_ORIGIN to the public HTTPS origin.\n\
 rustpanel-local set-password USER\n\
-    Read one password from stdin. Update /etc/rustpanel/account.json or RUSTPANEL_ACCOUNT_FILE.\n\
-    Restart rustpanel-local.service after changing the administrator credentials.";
+    Read one password from stdin. Update /etc/rustpanel/account.d/account.json or RUSTPANEL_ACCOUNT_FILE.";
 
 async fn serve() -> io::Result<()> {
     if mpn_agent::is_effective_root() {
@@ -74,6 +76,9 @@ async fn serve() -> io::Result<()> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if let Some(result) = import_source::serve_askpass() {
+        return result;
+    }
     let args: Vec<_> = env::args().skip(1).collect();
     let result = match args.as_slice() {
         [] => serve().await,

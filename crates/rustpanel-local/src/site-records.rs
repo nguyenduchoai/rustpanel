@@ -9,6 +9,7 @@ use uuid::Uuid;
 pub(super) enum Action {
     Create,
     Redeploy,
+    EnableHttps,
     Start,
     Stop,
     Restart,
@@ -18,6 +19,7 @@ impl Action {
     pub(super) fn parse(s: &str) -> Option<Self> {
         match s {
             "redeploy" => Some(Self::Redeploy),
+            "enable-https" => Some(Self::EnableHttps),
             "start" => Some(Self::Start),
             "stop" => Some(Self::Stop),
             "restart" => Some(Self::Restart),
@@ -44,6 +46,9 @@ pub(super) enum Progress {
     SourceFailed,
     WorktreeChanged,
     RuntimeFailed,
+    ImportStorage,
+    ImportData,
+    CertificateFailed,
 }
 
 impl Progress {
@@ -72,7 +77,7 @@ impl Progress {
         }
     }
 
-    fn message(self) -> &'static str {
+    pub(super) fn message(self) -> &'static str {
         match self {
             Self::Queued => "Đã lưu yêu cầu triển khai hoặc điều khiển site.",
             Self::Offline => "Chưa kết nối được root helper. Panel sẽ kiểm tra lại.",
@@ -88,6 +93,9 @@ impl Progress {
             Self::HealthFailed => "Site chưa vượt qua kiểm tra HTTP. Kiểm tra nội dung, dịch vụ ứng dụng và tên miền.",
             Self::WorktreeChanged => "Mã nguồn trên VPS khác với nhánh triển khai. Kiểm tra thay đổi tại chỗ và lịch sử Git trước khi triển khai lại.",
             Self::SourceFailed => "Không đồng bộ được mã nguồn. Kiểm tra URL kho Git, quyền đọc và nhánh đã chọn.",
+            Self::ImportStorage => "Kiểm tra dung lượng trống, đường dẫn sao lưu và volume của website trên VPS đích.",
+            Self::ImportData => "Bản sao hoặc cơ sở dữ liệu chưa vượt qua kiểm tra khi khôi phục. Xem biên nhận trên VPS đích.",
+            Self::CertificateFailed => "Chưa cấp được chứng chỉ. Kiểm tra DNS của từng tên miền và đường vào cổng 80 trên VPS đích.",
             Self::RuntimeFailed => "Không khởi chạy được runtime hoặc dịch vụ. Kiểm tra nhật ký trên VPS.",
         }
     }
@@ -123,6 +131,8 @@ impl Operation {
 #[serde(deny_unknown_fields)]
 pub(super) struct Entry {
     pub owner_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_job: Option<Uuid>,
     pub config: SiteConfig,
     pub operations: Vec<Operation>,
 }
@@ -146,7 +156,12 @@ impl Entry {
             hostname: self.config.hostnames[0].clone(),
             hostnames: self.config.hostnames.clone(),
             runtime: self.config.runtime.kind_label(),
-            root_dir: self.config.root_dir.clone(),
+            root_dir: if self.import_job.is_some() {
+                format!("/var/lib/mpn/imported-sites/{}/web", self.config.name)
+            } else {
+                self.config.root_dir.clone()
+            },
+            imported: self.import_job.is_some(),
             ssl_mode: self.config.ssl_mode.clone(),
             status: op.progress.status(),
             message: op.progress.message(),
@@ -164,6 +179,7 @@ pub struct SiteSummary {
     pub hostnames: Vec<String>,
     pub runtime: &'static str,
     pub root_dir: String,
+    pub imported: bool,
     pub ssl_mode: SslMode,
     pub status: &'static str,
     pub message: &'static str,
@@ -178,6 +194,12 @@ pub(super) struct Registry {
     pub version: u8,
     pub installation_id: Uuid,
     pub sites: BTreeMap<String, Entry>,
+    // Omitting the default preserves the checksum of registries written by v0.2.x.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::settings::Inbox::unchanged_since_install"
+    )]
+    pub inbox: crate::settings::Inbox,
 }
 
 impl Registry {
@@ -204,6 +226,10 @@ impl Registry {
                 && local_site::validate(site).is_ok()
                 && !entry.owner_id.is_nil()
                 && owners.insert(entry.owner_id)
+                && entry.import_job.is_none_or(|job| {
+                    !job.is_nil()
+                        && entry.operations.first().and_then(|op| op.request_key) == Some(job)
+                })
                 && site.hostnames.iter().all(|h| hosts.insert(h))
                 && local_site::service_port(site).is_none_or(|p| ports.insert(p))
                 && !entry.operations.is_empty()

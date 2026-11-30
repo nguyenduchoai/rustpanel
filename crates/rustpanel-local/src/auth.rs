@@ -22,6 +22,9 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
+#[path = "account-change.rs"]
+pub mod password;
+
 #[cfg(test)]
 #[path = "session-state-tests.rs"]
 mod tests;
@@ -42,6 +45,13 @@ pub struct Session {
     id: String,
     info: SessionInfo,
     expires: Instant,
+    revision: [u8; 16],
+}
+
+impl Session {
+    pub(crate) fn handle(&self) -> &str {
+        &self.id
+    }
 }
 
 #[derive(Default)]
@@ -51,7 +61,7 @@ struct AuthState {
 }
 
 pub struct Auth {
-    account: Arc<Account>,
+    account_path: std::path::PathBuf,
     state: Mutex<AuthState>,
     verifying: Arc<Semaphore>,
 }
@@ -66,7 +76,7 @@ pub struct Login {
 impl Auth {
     pub fn new(account: Account) -> Self {
         Self {
-            account: Arc::new(account),
+            account_path: account.path,
             state: Mutex::default(),
             verifying: Arc::new(Semaphore::new(2)),
         }
@@ -90,7 +100,11 @@ impl Auth {
         Ok(())
     }
 
-    fn issue(&self, previous: Option<&str>) -> Result<Session, ApiError> {
+    fn account(&self) -> Result<Account, ApiError> {
+        Account::load(&self.account_path).map_err(|_| ApiError::internal())
+    }
+
+    fn issue(&self, verified: &Account, previous: Option<&str>) -> Result<Session, ApiError> {
         let token = || {
             random_bytes::<32>()
                 .map(hex::encode)
@@ -100,15 +114,21 @@ impl Auth {
         let session = Session {
             id: token()?,
             info: SessionInfo {
-                username: self.account.username.clone(),
+                username: verified.username.clone(),
                 csrf: token()?,
             },
             expires: now + SESSION_TTL,
+            revision: verified.revision(),
         };
         let mut state = self.state.lock().map_err(|_| ApiError::internal())?;
-        state
-            .sessions
-            .retain(|id, entry| entry.expires > now && Some(id.as_str()) != previous);
+        if self.account()?.revision() != verified.revision() {
+            return Err(ApiError::unauthorized());
+        }
+        state.sessions.retain(|id, entry| {
+            entry.expires > now
+                && entry.revision == verified.revision()
+                && Some(id.as_str()) != previous
+        });
         if state.sessions.len() >= 64 {
             if let Some(oldest) = state
                 .sessions
@@ -125,13 +145,24 @@ impl Auth {
 
     fn get(&self, headers: &HeaderMap) -> Result<Session, ApiError> {
         let id = cookie_id(headers).ok_or_else(ApiError::unauthorized)?;
-        let state = self.state.lock().map_err(|_| ApiError::internal())?;
-        state
+        let session = self
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal())?
             .sessions
             .get(id)
             .filter(|s| s.expires > Instant::now())
             .cloned()
-            .ok_or_else(ApiError::unauthorized)
+            .ok_or_else(ApiError::unauthorized)?;
+        if session.revision != self.account()?.revision() {
+            self.state
+                .lock()
+                .map_err(|_| ApiError::internal())?
+                .sessions
+                .retain(|_, entry| entry.revision != session.revision);
+            return Err(ApiError::unauthorized());
+        }
+        Ok(session)
     }
 }
 
@@ -156,17 +187,17 @@ pub async fn login(
     // The global cap also applies when the header is absent or the address rotates.
     let peer = single_header(&headers, "x-real-ip").and_then(|value| value.parse().ok());
     auth.register_attempt(Instant::now(), peer)?;
-    let account = auth.account.clone();
-    let valid = tokio::task::spawn_blocking(move || {
+    let account = auth.account()?;
+    let verified = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        account.verify(&login.username, password.as_bytes())
+        account
+            .verify(&login.username, password.as_bytes())
+            .then_some(account)
     })
     .await
-    .map_err(|_| ApiError::internal())?;
-    if !valid {
-        return Err(invalid());
-    }
-    let session = auth.issue(cookie_id(&headers))?;
+    .map_err(|_| ApiError::internal())?
+    .ok_or_else(invalid)?;
+    let session = auth.issue(&verified, cookie_id(&headers))?;
     let cookie = session_cookie(&session.id, SESSION_TTL.as_secs())?;
     Ok(([(header::SET_COOKIE, cookie)], Json(session.info)).into_response())
 }

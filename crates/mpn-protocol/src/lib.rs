@@ -1,6 +1,7 @@
 pub mod docker;
 pub mod fm;
 pub mod local_site;
+pub mod migration;
 pub mod plan;
 pub mod root;
 pub mod security;
@@ -12,6 +13,7 @@ pub use docker::{
     DockerOp, IsolationEngine,
 };
 pub use fm::is_safe_site_relative_file_path;
+pub use migration::ImportManifest;
 pub use plan::{ExecutionPlan, PlanStep};
 pub use root::{RootRequest, RootResponse, ROOT_SOCKET_MAX_REQUEST_BYTES};
 pub use security::{

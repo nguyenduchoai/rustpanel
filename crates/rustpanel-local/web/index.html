@@ -9,6 +9,8 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/panel/assets/app.css">
   <script src="/panel/assets/app.js" defer></script>
+  <script src="/panel/assets/settings.js" defer></script>
+  <script src="/panel/assets/migrations.js" defer></script>
 </head>
 <body>
   <noscript>Hãy bật JavaScript để đăng nhập và quản trị VPS bằng RustPanel.</noscript>
@@ -52,7 +54,7 @@
       <div class="topbar-inner">
         <a href="#overview" class="wordmark"><span class="brand-mark" aria-hidden="true"></span>RustPanel</a>
         <nav aria-label="Điều hướng bảng quản trị"><a href="#overview">Tổng quan</a><a href="#websites">Website</a></nav>
-        <div class="account"><span id="account-name"></span><button type="button" id="logout">Đăng xuất</button></div>
+        <div class="account"><span id="account-name"></span><button type="button" id="open-settings">Cài đặt<span id="settings-unread"></span></button><button type="button" id="logout">Đăng xuất</button></div>
       </div>
     </header>
     <main class="content">
@@ -74,7 +76,7 @@
       </section>
 
       <section id="websites" aria-labelledby="websites-title">
-        <div class="section-heading"><div><h2 id="websites-title">Website <span id="site-count" class="count"></span></h2><p class="muted">Trạng thái ghi nhận sau thao tác gần nhất.</p></div><button type="button" id="new-site" class="button primary"><span aria-hidden="true">＋</span> Tạo website</button></div>
+        <div class="section-heading"><div><h2 id="websites-title">Website <span id="site-count" class="count"></span></h2><p class="muted">Trạng thái ghi nhận sau thao tác gần nhất.</p></div><div class="heading-actions"><button type="button" class="button secondary" id="open-import">Nhập từ panel cũ</button><button type="button" id="new-site" class="button primary"><span aria-hidden="true">＋</span> Tạo website</button></div></div>
         <div class="site-panel">
           <div id="site-search-wrap" class="search-wrap" hidden><label for="site-search">Tìm website</label><input id="site-search" type="search" placeholder="Tên website hoặc tên miền" autocomplete="off"></div>
           <div id="site-columns" class="site-columns" aria-hidden="true" hidden><span>Website / tên miền</span><span>Loại website</span><span>Trạng thái</span><span></span></div>
@@ -87,6 +89,29 @@
     </main>
   </div>
 
+  <dialog id="import-dialog" aria-labelledby="import-title">
+    <div class="dialog-heading"><h2 id="import-title">Nhập từ panel cũ</h2><button type="button" class="close" data-close aria-label="Đóng">×</button></div>
+    <div class="manage-body">
+      <form id="import-source-form" class="form-stack">
+        <div class="form-grid"><label>Panel nguồn<select id="import-panel"><option value="aapanel">aaPanel</option><option value="cyberpanel">CyberPanel</option></select></label><label>Cổng SSH<input id="import-port" type="number" min="1" max="65535" value="22" required></label></div>
+        <div class="form-grid"><label>IP máy nguồn<input id="import-host" type="text" required autocomplete="off" spellcheck="false"></label><label>Mật khẩu root máy nguồn<input id="import-password" type="password" required autocomplete="off"></label></div>
+        <label>Fingerprint SSH (ED25519)<input id="import-fingerprint" type="text" required autocomplete="off" spellcheck="false" placeholder="SHA256:…"></label>
+        <p class="hint">Lấy fingerprint qua console nhà cung cấp của VPS nguồn bằng <code>ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub</code>.</p>
+        <div><button class="button primary" type="submit">Đọc danh sách website</button></div>
+      </form>
+      <p class="notice" id="import-status" role="status" hidden></p>
+      <form id="import-choose" class="form-stack" hidden>
+        <p class="hint">Chọn từng website để xếp hàng. Tệp web và database WordPress được chuyển sang VPS này. Email, DNS, cron, FTP và cấu hình máy chủ tùy chỉnh cần chuyển riêng.</p>
+        <label>Website nguồn<select id="import-domain"></select></label>
+        <p class="site-message" id="import-summary"></p>
+        <label>Tên site trên RustPanel<input id="import-name" pattern="[a-z][a-z0-9\-]{0,26}" maxlength="27" required autocomplete="off" spellcheck="false"></label>
+        <label class="check"><input type="checkbox" id="import-https">Xin chứng chỉ Let's Encrypt cho tên miền đã trỏ tới VPS này</label>
+        <p class="hint">Trước khi chuyển lưu lượng thật, hãy sao lưu ngoài VPS rồi tạm dừng ghi trên nguồn từ lúc bắt đầu bản sao cuối. Kiểm tra website đích trước khi đổi DNS.</p>
+        <div class="heading-actions"><button id="import-start" type="submit" class="button primary">Nhập website đã chọn</button><button id="import-disconnect" type="button" class="button secondary">Ngắt kết nối nguồn</button></div>
+      </form>
+      <section aria-labelledby="import-history-title"><h3 id="import-history-title">Lịch sử chuyển website</h3><ul id="import-history" class="import-history"></ul><p id="import-empty" class="hint">Chưa có lượt chuyển website.</p></section>
+    </div>
+  </dialog>
   <dialog id="create-dialog" aria-labelledby="create-title">
     <header class="dialog-heading"><h2 id="create-title">Tạo website</h2><button type="button" class="close" data-close aria-label="Đóng biểu mẫu">×</button></header>
     <form id="create-form" class="dialog-form">
@@ -136,7 +161,7 @@
       <p id="manage-operation" class="op-id" hidden></p>
       <p id="control-hint" class="hint" hidden></p>
       <div id="site-actions" class="site-actions" aria-label="Thao tác website" role="group">
-        <button type="button" class="button primary" data-action="redeploy">Triển khai lại</button><button type="button" class="button secondary" data-action="start">Khởi chạy</button><button type="button" class="button secondary" data-action="restart">Khởi động lại</button><button type="button" class="button danger" data-action="stop">Dừng</button>
+        <button type="button" class="button primary" data-action="redeploy">Triển khai lại</button><button type="button" class="button secondary" data-action="start">Khởi chạy</button><button type="button" class="button secondary" data-action="restart">Khởi động lại</button><button type="button" class="button secondary" data-action="enable-https" title="Cần trỏ DNS của mọi tên miền về VPS này">Bật HTTPS</button><button type="button" class="button danger" data-action="stop">Dừng</button>
       </div>
       <p id="manage-notice" class="notice" role="status" hidden></p>
     </div>

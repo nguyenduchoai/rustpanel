@@ -65,7 +65,7 @@ Dùng VPS **Debian hoặc Ubuntu có systemd**, CPU `x86_64` hoặc `aarch64`, c
 1. Tải bản phát hành. Thay IP minh họa `203.0.113.10` bằng địa chỉ mà trình duyệt của bạn dùng để tới VPS.
 
    ```sh
-   git clone --depth 1 --branch v0.2.1 https://github.com/nguyenduchoai/rustpanel.git
+   git clone --depth 1 --branch v0.3.0 https://github.com/nguyenduchoai/rustpanel.git
    cd rustpanel
    sudo ./scripts/install-local.sh --ip 203.0.113.10 --user admin
    ```
@@ -73,7 +73,7 @@ Dùng VPS **Debian hoặc Ubuntu có systemd**, CPU `x86_64` hoặc `aarch64`, c
 2. Nhập mật khẩu Panel khi được hỏi. Mật khẩu này độc lập với tài khoản SSH. Trình cài chọn đúng binary cho CPU, đối chiếu SHA-256 và in URL cùng dấu vân tay SHA-256 của chứng chỉ.
 3. Mở `https://203.0.113.10/panel` bằng IP thật và đăng nhập. Mặc định trình cài tạo chứng chỉ tự ký chứa IP. Nếu trình duyệt yêu cầu xác nhận, đối chiếu dấu vân tay với kết quả trên console tin cậy của VPS. Nếu đã có chứng chỉ được trình duyệt tin cậy cho IP, truyền thêm `--cert /đường/dẫn/fullchain.pem --key /đường/dẫn/privkey.pem`. Chạy lại với hai đường dẫn này sau khi gia hạn chứng chỉ riêng.
 
-Nếu đang nâng cấp Panel cục bộ từ v0.2.0, tải tag v0.2.1 vào một thư mục mới và chạy lại trình cài với cùng IP và chứng chỉ đang dùng. Trình cài giữ tài khoản cục bộ hiện có.
+Khi nâng cấp Panel cục bộ từ v0.2.x, tải tag v0.3.0 vào một thư mục mới và chạy lại trình cài với cùng IP và chứng chỉ đang dùng. Trình cài giữ tài khoản cục bộ hiện có.
 
 Các lệnh sau kiểm tra trạng thái dịch vụ, đặt lại tài khoản và xem nhật ký trên VPS.
 
@@ -82,6 +82,16 @@ systemctl is-active rustpanel-local mpn-root nginx
 sudo rustpanel-password admin
 sudo journalctl -u rustpanel-local -u mpn-root -n 60 --no-pager
 ```
+
+### Cài đặt cục bộ và thông báo
+
+Trên `https://<IP-VPS>/panel`, chọn **Cài đặt** để đổi mật khẩu quản trị. Nhập mật khẩu hiện tại, mật khẩu mới và xác nhận. Sau khi đổi, các trình duyệt đang đăng nhập phải dùng mật khẩu mới. Nếu quên mật khẩu, dùng `sudo rustpanel-password admin` ở console của VPS.
+
+Trong **Cài đặt → Thông báo**, bạn có thể bật hoặc tắt thông báo về website, chuyển dữ liệu và kết nối dịch vụ điều khiển, đọc lịch sử và đánh dấu đã đọc. Panel luôn ghi sự kiện đổi mật khẩu từ trình duyệt. Tùy chọn và 100 thông báo gần nhất nằm trên VPS. Các chức năng này dùng tài khoản cục bộ.
+
+### Chuyển website từ aaPanel hoặc CyberPanel
+
+Chọn **Website → Nhập từ panel cũ** trên VPS đích, nhập IP, cổng SSH, mật khẩu root của máy nguồn và fingerprint từ console tin cậy. Panel liệt kê các website, domain và database, cho chọn site rồi sao chép, khôi phục và kiểm tra. Bản v0.3.0 hỗ trợ site tĩnh, PHP độc lập và WordPress với một database MySQL/MariaDB cục bộ. WordPress ở đích dùng volume MariaDB riêng. Với cửa hàng đang nhận đơn, tạm dừng ghi ở nguồn trong lượt sao chép cuối. Kiểm tra dữ liệu và HTTPS trước khi mở ghi ở đích. [Phạm vi hỗ trợ, hướng dẫn chuyển, sao lưu và đổi DNS](docs/nhap-tu-panel-cu.md)
 
 ### Đưa website đầu tiên lên VPS
 

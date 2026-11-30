@@ -110,7 +110,7 @@ pub fn router(
     root_socket: String,
 ) -> Router {
     let operations = Arc::new(Operations {
-        sites,
+        sites: sites.clone(),
         root_socket,
         telemetry: Mutex::new(None),
     });
@@ -125,6 +125,8 @@ pub fn router(
                 .route("/panel/api/sites/{name}/{action}", post(site_action))
                 .with_state(operations),
         )
+        .merge(crate::settings::routes(auth.clone(), sites.clone()))
+        .merge(crate::migrations::routes(sites))
         .route_layer(middleware::from_fn_with_state(
             auth.clone(),
             auth::require_session,
@@ -141,6 +143,24 @@ pub fn router(
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/panel/assets/settings.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/settings.js"),
+                )
+            }),
+        )
+        .route(
+            "/panel/assets/migrations.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/migrations.js"),
                 )
             }),
         )

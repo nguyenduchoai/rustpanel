@@ -49,10 +49,16 @@ impl SiteManager {
         let work = self.store.read(|state| {
             let entry = state.sites.get(name).ok_or_else(SiteError::missing)?;
             let op = entry.last();
-            Ok((op.id == id && op.progress.unresolved())
-                .then(|| (op.clone(), entry.owner_id, entry.config.clone())))
+            Ok((op.id == id && op.progress.unresolved()).then(|| {
+                (
+                    op.clone(),
+                    entry.owner_id,
+                    entry.config.clone(),
+                    entry.import_job,
+                )
+            }))
         })?;
-        let Some((op, owner, site)) = work else {
+        let Some((op, owner, site, import_job)) = work else {
             return Ok(());
         };
         let outcome = match self.query(&op).await {
@@ -61,7 +67,7 @@ impl SiteManager {
             Receipt::Absent if self.protects_panel(&site) => Progress::HostConflict,
             Receipt::Absent => {
                 self.record(name, id, Progress::Waiting)?;
-                let request = site_request(&op, owner, site);
+                let request = site_request(&op, owner, site, import_job);
                 // Only the durable receipt can establish the terminal outcome. Socket errors,
                 // late writes and missing reply frames are all followed by the same query.
                 let _ = call_root(&self.root_socket, &request, DISPATCH_TIMEOUT).await;
@@ -88,6 +94,16 @@ impl SiteManager {
             }
             op.progress = progress;
             op.updated_at = Utc::now();
+            if op.action == Action::EnableHttps && progress == Progress::Running {
+                entry.config.ssl_mode = mpn_protocol::SslMode::LetsEncrypt;
+            }
+            if !progress.pending() {
+                state.inbox.push(
+                    crate::settings::Category::Website,
+                    Some(id),
+                    format!("{} · {}", name, progress.message()),
+                );
+            }
             Ok(((), true))
         })
     }
@@ -112,14 +128,27 @@ impl SiteManager {
     }
 }
 
-fn site_request(op: &Operation, owner_id: Uuid, site: SiteConfig) -> RootRequest {
-    let command = match op.action {
-        Action::Create | Action::Redeploy => RootRequest::DeploySite {
-            site,
-            dotenv_content: None,
-            dotenv_expected_sha256: None,
-        },
-        action => RootRequest::ControlSiteService {
+fn site_request(
+    op: &Operation,
+    owner_id: Uuid,
+    mut site: SiteConfig,
+    import_job: Option<Uuid>,
+) -> RootRequest {
+    if op.action == Action::EnableHttps {
+        site.ssl_mode = mpn_protocol::SslMode::LetsEncrypt;
+    }
+    let command = match (op.action, import_job.filter(|_| op.claim)) {
+        (Action::Create | Action::Redeploy, Some(job_id)) => {
+            RootRequest::ImportLocalSite { site, job_id }
+        }
+        (Action::Create | Action::Redeploy | Action::EnableHttps, None) => {
+            RootRequest::DeploySite {
+                site,
+                dotenv_content: None,
+                dotenv_expected_sha256: None,
+            }
+        }
+        (action, _) => RootRequest::ControlSiteService {
             site,
             action: match action {
                 Action::Start => ServiceAction::Start,
@@ -171,7 +200,34 @@ fn classify_failure(full_message: &str) -> Progress {
     // Build tools and remote repositories can place credentials in stderr. Detailed results
     // stay in the existing root-only receipt, addressable by the operation ID in the UI.
     let m = full_message.to_ascii_lowercase();
-    if m.contains("local git changes")
+    if ["certbot", "acme challenge", "certificate is not"]
+        .iter()
+        .any(|text| m.contains(text))
+    {
+        Progress::CertificateFailed
+    } else if [
+        "free disk",
+        "free space",
+        "database volume",
+        "storage is missing",
+    ]
+    .iter()
+    .any(|text| m.contains(text))
+    {
+        Progress::ImportStorage
+    } else if [
+        "export manifest",
+        "import archive",
+        "database import",
+        "table inventory",
+        "checksum",
+        "archive verification",
+    ]
+    .iter()
+    .any(|text| m.contains(text))
+    {
+        Progress::ImportData
+    } else if m.contains("local git changes")
         || m.contains("git remote has changed")
         || m.contains("deployment branch have diverged")
         || m.contains("overwritten by merge")

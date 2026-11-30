@@ -210,3 +210,12 @@ input[type="checkbox"] { width: 18px; height: 18px; flex: none; accent-color: va
   .site-facts { gap: 8px 10px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+.heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.import-history { list-style: none; padding: 0; }
+.import-history li { padding: 12px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.import-history li p { margin: 4px 0; font-size: .9rem; }
+#import-dialog code { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  #websites .section-heading { align-items: flex-start; flex-direction: column; gap: 12px; }
+  .account { gap: 8px; }
+}

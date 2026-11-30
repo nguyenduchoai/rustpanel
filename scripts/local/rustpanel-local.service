@@ -6,11 +6,10 @@ Wants=mpn-root.service
 [Service]
 User=mpn-agent
 Group=www-data
-SupplementaryGroups=mpn
+SupplementaryGroups=mpn rustpanel-account
 RuntimeDirectory=rustpanel-local
 RuntimeDirectoryMode=0750
 EnvironmentFile=/etc/rustpanel/local.env
-LoadCredential=account:/etc/rustpanel/account.json
 Environment=RUSTPANEL_DATA_DIR=/var/lib/rustpanel-local
 Environment=MPN_ROOT_SOCKET=/run/mpn/root.sock
 ExecStart=/usr/local/lib/rustpanel/rustpanel-local serve
@@ -28,7 +27,7 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-ReadWritePaths=/var/lib/rustpanel-local
+ReadWritePaths=/var/lib/rustpanel-local /etc/rustpanel/account.d
 
 [Install]
 WantedBy=multi-user.target

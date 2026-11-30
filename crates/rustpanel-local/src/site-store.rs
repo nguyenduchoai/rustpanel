@@ -54,6 +54,10 @@ fn options() -> OpenOptions {
 }
 
 impl Store {
+    pub(super) fn directory(&self) -> &Path {
+        &self.dir
+    }
+
     pub(super) fn open(dir: PathBuf) -> Result<Self, SiteError> {
         fs::DirBuilder::new()
             .mode(0o700)
@@ -125,6 +129,7 @@ impl Store {
                     version: 1,
                     installation_id: installation,
                     sites: Default::default(),
+                    inbox: Default::default(),
                 },
                 true,
             )?;

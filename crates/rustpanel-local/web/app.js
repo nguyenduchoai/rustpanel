@@ -18,7 +18,7 @@ const states = {
   pending: ["Đang xử lý", "busy"], running: ["Đã khởi chạy", "good"], stopped: ["Đã dừng", "neutral"],
   failed: ["Thao tác lỗi", "bad"], unknown: ["Chưa xác định", "neutral"],
 };
-const actions = { create: "Tạo website", redeploy: "Triển khai lại", start: "Khởi chạy", stop: "Dừng", restart: "Khởi động lại" };
+const actions = { create: "Tạo website", redeploy: "Triển khai lại", start: "Khởi chạy", stop: "Dừng", restart: "Khởi động lại", enable_https: "Bật HTTPS", "enable-https": "Bật HTTPS" };
 const sites = new Map();
 const rows = new Map();
 const busySites = new Set();
@@ -91,6 +91,7 @@ async function writeSite(path, body, active) {
 function showLogin(message = "") {
   const previousUsername = message ? session?.username || "" : "";
   session = null;
+  document.dispatchEvent(new Event("rustpanel-session-changed"));
   refreshTask = null;
   selected = null;
   creating = false;
@@ -125,6 +126,7 @@ function enterDashboard(credentials) {
     throw errorWithStatus("VPS trả về phiên đăng nhập không hợp lệ.", 502);
   }
   session = credentials;
+  document.dispatchEvent(new Event("rustpanel-session-changed"));
   byId("password").value = "";
   byId("account-name").textContent = session.username;
   byId("connecting").hidden = true;
@@ -344,8 +346,9 @@ function updateDetails() {
   byId("manage-operation").textContent = site.operation_id ? "Mã thao tác " + site.operation_id : "";
   byId("manage-operation").hidden = !site.operation_id;
   byId("control-hint").hidden = site.runtime !== "proxy";
-  byId("control-hint").textContent = "Các thao tác điều khiển Nginx của website. Ứng dụng phía sau proxy chạy độc lập.";
+  byId("control-hint").textContent = site.imported ? "RustPanel quản lý cả dịch vụ web và dữ liệu của website đã nhập. Để bật HTTPS, trước hết hãy trỏ mọi tên miền của site tới VPS này." : "Các thao tác điều khiển Nginx của website. Ứng dụng phía sau proxy chạy độc lập.";
   for (const btn of byId("site-actions").querySelectorAll("button")) {
+    if (btn.dataset.action === "enable-https") btn.hidden = site.ssl_mode !== "none" || site.status === "stopped";
     const firstDeployFailed = site.last_action === "create" && site.status === "failed";
     btn.disabled = busySites.has(selected) || ["pending", "unknown"].includes(site.status)
       || (firstDeployFailed && btn.dataset.action !== "redeploy");

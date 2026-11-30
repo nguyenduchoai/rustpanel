@@ -1,3 +1,5 @@
+#[path = "site-notifications.rs"]
+mod notifications;
 #[path = "site-receipts.rs"]
 mod receipts;
 #[path = "site-records.rs"]
@@ -46,6 +48,7 @@ pub struct SiteManager {
     management_host: String,
     external_port: u16,
     active: Mutex<BTreeSet<Uuid>>,
+    health_check: Mutex<Option<std::time::Instant>>,
 }
 
 impl SiteManager {
@@ -61,12 +64,28 @@ impl SiteManager {
             management_host: management_host.trim_end_matches('.').to_ascii_lowercase(),
             external_port,
             active: Mutex::new(BTreeSet::new()),
+            health_check: Mutex::new(None),
         })
     }
 
     fn protects_panel(&self, site: &SiteConfig) -> bool {
         site.hostnames.contains(&self.management_host)
             || local_site::service_port(site) == Some(self.external_port)
+    }
+
+    pub(crate) fn state_dir(&self) -> &std::path::Path {
+        self.store.directory()
+    }
+
+    pub(crate) fn check_available(&self, site: &SiteConfig) -> Result<(), SiteError> {
+        local_site::validate(site).map_err(|e| SiteError::new(400, e))?;
+        if self.protects_panel(site) {
+            return Err(SiteError::new(
+                409,
+                "Tên miền hoặc cổng đã dành cho panel quản trị.",
+            ));
+        }
+        self.store.read(|state| check_conflicts(state, site))
     }
 
     pub async fn list(&self) -> Result<Vec<SiteSummary>, SiteError> {
@@ -79,6 +98,40 @@ impl SiteManager {
         site: SiteConfig,
         request_key: Option<Uuid>,
     ) -> Result<SiteSummary, SiteError> {
+        self.create_with_source(site, request_key, None).await
+    }
+
+    pub(crate) async fn import(
+        &self,
+        site: SiteConfig,
+        job: Uuid,
+    ) -> Result<SiteSummary, SiteError> {
+        self.create_with_source(site, Some(job), Some(job)).await
+    }
+
+    pub(crate) fn imported_status(&self, job: Uuid) -> Result<Option<SiteSummary>, SiteError> {
+        self.store.read(|state| {
+            Ok(state
+                .sites
+                .values()
+                .find(|s| s.import_job == Some(job))
+                .map(|s| {
+                    s.summary(
+                        s.operations
+                            .iter()
+                            .find(|op| op.progress == records::Progress::Running)
+                            .unwrap_or_else(|| s.last()),
+                    )
+                }))
+        })
+    }
+
+    async fn create_with_source(
+        &self,
+        site: SiteConfig,
+        request_key: Option<Uuid>,
+        import_job: Option<Uuid>,
+    ) -> Result<SiteSummary, SiteError> {
         validate_key(request_key)?;
         local_site::validate(&site).map_err(|e| SiteError::new(400, e))?;
         if self.protects_panel(&site) {
@@ -90,7 +143,10 @@ impl SiteManager {
         let name = site.name.clone();
         let id = self.store.update(|state| {
             if let Some((entry, op)) = state.by_request(request_key) {
-                return if entry.config == site && op.action == Action::Create {
+                return if entry.config == site
+                    && entry.import_job == import_job
+                    && op.action == Action::Create
+                {
                     Ok((op.id, false))
                 } else {
                     Err(SiteError::key_conflict())
@@ -103,6 +159,7 @@ impl SiteManager {
                 name.clone(),
                 Entry {
                     owner_id: Uuid::new_v4(),
+                    import_job,
                     config: site,
                     operations: vec![op],
                 },
@@ -137,6 +194,10 @@ impl SiteManager {
                 ));
             }
             let deployed = entry.deployed();
+            if action == Action::EnableHttps && entry.config.ssl_mode != mpn_protocol::SslMode::None
+            {
+                return Err(SiteError::new(409, "HTTPS đã được bật cho website."));
+            }
             if !deployed && action != Action::Redeploy {
                 return Err(SiteError::new(
                     409,
@@ -167,6 +228,7 @@ impl SiteManager {
     /// Run on startup and periodically. A lost HTTP response or service restart never loses
     /// the accepted intent. The same operation ID is always used to consult the helper.
     pub async fn reconcile(&self) -> Result<(), SiteError> {
+        self.monitor_helper().await?;
         let pending = self.store.read(|state| {
             Ok(state
                 .sites

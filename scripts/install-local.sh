@@ -2,7 +2,7 @@
 # Install the standalone IP dashboard, or upgrade an existing local installation.
 set -euo pipefail
 umask 077
-release=v0.2.1
+release=v0.3.0
 base=$(cd -- "$(dirname -- "$0")" && pwd -P)
 ip= user=admin cert= key= bin_dir= password_stdin=0
 usage() {
@@ -62,16 +62,48 @@ for name in sys.argv[2:]:
         sys.exit(f'Binary không đúng kiến trúc Linux: {name}')
 PY
 chmod 0755 "$tmp/mpn-agent" "$tmp/rustpanel-local"
-install -d -m 0700 /etc/rustpanel
+getent group rustpanel-account >/dev/null || groupadd --system rustpanel-account
+# Only this service unit receives the supplementary group. Parent traversal does
+# not grant access to the TLS private key or the root-only environment file.
+install -d -o root -g rustpanel-account -m 0710 /etc/rustpanel
+install -d -o root -g rustpanel-account -m 2770 /etc/rustpanel/account.d
 install -d -m 0755 /usr/local/lib/rustpanel /usr/local/sbin
 stage=$(mktemp /usr/local/lib/rustpanel/.local-bin.XXXXXXXX)
 install -m 0755 "$tmp/rustpanel-local" "$stage"
 mv -f "$stage" /usr/local/lib/rustpanel/rustpanel-local
 install -m 0755 "$base/local/rustpanel-password" /usr/local/sbin/rustpanel-password
-if [[ ! -e /etc/rustpanel/account.json ]]; then
-  password_args=("$user")
-  if ((password_stdin)); then password_args+=(--stdin); fi
-  /usr/local/sbin/rustpanel-password "${password_args[@]}"
+account=/etc/rustpanel/account.d/account.json
+legacy=/etc/rustpanel/account.json
+if [[ -L $account || ( -e $account && ! -f $account ) ]]; then
+  fail 'Tệp tài khoản hiện tại không hợp lệ.'
+fi
+if [[ -L $legacy && $(readlink -- "$legacy") != account.d/account.json ]]; then
+  fail 'Đường dẫn tài khoản cũ không hợp lệ.'
+fi
+if [[ ! -e $account ]]; then
+  if [[ -L $legacy ]]; then
+    fail 'Thiếu tệp tài khoản đang dùng. Hãy khôi phục từ bản sao hoặc đặt lại bằng rustpanel-password.'
+  elif [[ -f $legacy ]]; then
+    [[ $(stat -c '%u:%a:%h' -- "$legacy") == 0:600:1 ]] || fail 'Quyền tệp tài khoản cũ không an toàn.'
+    stage=$(mktemp /etc/rustpanel/.account-upgrade.XXXXXXXX)
+    install -o root -g rustpanel-account -m 0640 "$legacy" "$stage"
+    ln -T -- "$stage" "$account"
+    rm -- "$stage"
+  else
+    password_args=("$user")
+    if ((password_stdin)); then password_args+=(--stdin); fi
+    /usr/local/sbin/rustpanel-password "${password_args[@]}"
+  fi
+fi
+# Preserve the administrator's existing backup path and prevent stale-password fallback.
+if [[ ! -L $legacy ]]; then
+  if [[ -e $legacy ]] && ! cmp -s -- "$legacy" "$account"; then
+    fail 'Hai tệp tài khoản khác nhau. Hãy đối chiếu chúng trước khi nâng cấp.'
+  fi
+  linkdir=$(mktemp -d /etc/rustpanel/.account-link.XXXXXXXX)
+  ln -s account.d/account.json "$linkdir/account.json"
+  mv -Tf -- "$linkdir/account.json" "$legacy"
+  rmdir -- "$linkdir"
 fi
 
 hash=$(sha256sum "$tmp/mpn-agent")

@@ -2,6 +2,7 @@ mod atomic_file;
 pub mod docker_sock;
 pub mod executor;
 mod local_ownership;
+mod imported_site;
 mod operation_journal;
 mod release_source;
 pub mod root_client;
