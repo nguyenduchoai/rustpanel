@@ -8,7 +8,7 @@ Từ bảng điều khiển, bạn có thể xem tải CPU, bộ nhớ, dung lư
 
 Cấu hình thấp nhất đã thử là **1 vCPU, 512 MiB RAM**, Debian 12 ARM64, với swap tắt. Máy cài được bản phát hành, đăng nhập qua HTTPS và phục vụ được một site reverse proxy qua Nginx.
 
-**1 vCPU, 1 GiB RAM** đủ cho website nhẹ và cho app Go + PostgreSQL ở mức tải đã đo bên dưới. **2 GiB RAM** cho thêm dung lượng nếu cơ sở dữ liệu, số kết nối hoặc bước build của ứng dụng lớn hơn.
+**1 vCPU, 1 GiB RAM** đủ cho website nhẹ và cho app Go + PostgreSQL ở mức tải đã đo bên dưới. **2 GiB RAM** cho thêm dung lượng nếu cơ sở dữ liệu, số kết nối hoặc bước build của ứng dụng lớn hơn. [Số đo khi triển khai dưới tải trên gói Free](#triển-khai-lại-container-web-trên-gói-free)
 
 Trên máy 1 GiB có một site ít tải, hai tiến trình RustPanel (`rustpanel-local` và `mpn-root`) dùng tổng cộng khoảng **5 MiB PSS**. Toàn máy dùng khoảng **237 MiB** tính theo `MemTotal - MemAvailable`, gồm cả hệ điều hành, Nginx, Docker, containerd và Fail2ban. Trình cài mặc định bỏ qua ClamAV khi hệ điều hành nhận dưới 1.900 MiB RAM. Mức RAM khi build hoặc xử lý lưu lượng sẽ thay đổi theo ứng dụng.
 
@@ -16,7 +16,7 @@ Khi tính cả web server phục vụ trang quản trị, RustPanel cùng Nginx 
 
 ### Docker Compose với PostgreSQL trên VPS 1 GiB và 2 GiB
 
-Hai máy ảo thử nghiệm chạy Debian 12.15 ARM64, mỗi máy có 1 vCPU và tắt swap. Trên mỗi máy, RustPanel v0.2.0 chạy cùng một app quản lý kho viết bằng Go. Mỗi VPS được ghép với một môi trường XGO Cloud Free chạy ngoài máy. Panel triển khai container web qua chức năng website Docker Compose. PostgreSQL 16.16 chạy trong một project Compose riêng với volume có tên. Mỗi cơ sở dữ liệu có 10.000 mặt hàng, `shared_buffers=64MB` và app mở tối đa 8 kết nối. Container web có giới hạn 192 MiB. Trình cài dùng cấu hình mặc định, nên máy 2 GiB có thêm dịch vụ cập nhật ClamAV.
+**Số đo ban đầu với v0.2.0.** Hai máy ảo thử nghiệm chạy Debian 12.15 ARM64, mỗi máy có 1 vCPU và tắt swap. Trên mỗi máy, RustPanel v0.2.0 chạy cùng một app quản lý kho viết bằng Go. Mỗi VPS được ghép với một môi trường XGO Cloud Free chạy ngoài máy. Panel triển khai container web qua chức năng website Docker Compose. PostgreSQL 16.16 chạy trong một project Compose riêng với volume có tên. Mỗi cơ sở dữ liệu có 10.000 mặt hàng, `shared_buffers=64MB` và app mở tối đa 8 kết nối. Container web có giới hạn 192 MiB. Trình cài dùng cấu hình mặc định, nên máy 2 GiB có thêm dịch vụ cập nhật ClamAV.
 
 Máy tạo tải gửi yêu cầu HTTPS từ bên ngoài VPS. Mỗi người dùng mô phỏng gửi một yêu cầu mỗi giây. Trong đó 80% đọc một trang 20 mặt hàng qua chỉ mục và 20% ghi một giao dịch cập nhật tồn kho. RAM dùng toàn VPS được lấy mẫu mỗi 100 ms theo `MemTotal - MemAvailable`.
 
@@ -38,6 +38,26 @@ Trong hai lượt 60 giây có triển khai lại với 10 yêu cầu/giây, m�
 
 Mốc 1 GiB áp dụng cho app, kích thước dữ liệu và tải ngắn hạn đã thử. Với ứng dụng thực tế, theo dõi RAM khả dụng vào giờ cao điểm và lúc deploy, nhất là khi tăng số worker, số kết nối PostgreSQL hoặc chạy thêm dịch vụ.
 
+### Triển khai lại container web trên gói Free
+
+Từ v0.2.1, khi dùng **Website → Docker Compose** trên XGO Cloud Free với Node.js, Python, Go hoặc Rust và cấu hình Nginx do Panel tạo, bản cũ tiếp tục phục vụ trong khi container mới khởi động trên một cổng loopback riêng. Agent gửi `GET /` với từng tên miền của site. Khi ứng dụng trả HTTP 2xx hoặc 3xx, Agent nạp lại Nginx và kiểm tra yêu cầu qua Nginx đã đến đúng bản mới. Các yêu cầu đã vào bản cũ được phục vụ đến khi xong. Nếu container mới liên tục trả lỗi, Panel đánh dấu lần deploy thất bại và tiếp tục phục vụ bản đang chạy.
+
+Mặc định Agent chờ ứng dụng sẵn sàng 45 giây. Với ứng dụng cần thêm thời gian, có thể đặt `MPN_WEB_READY_TIMEOUT_SECS` cho dịch vụ `mpn-root` (1–900 giây). Để phép kiểm tra phản ánh trạng thái ứng dụng, hãy cho `/` trả 503 trong thời gian khởi động hoặc khi phụ thuộc thiết yếu chưa sẵn sàng. Dùng tên miền qua Nginx để truy cập web. Nếu WebSocket hoặc một yêu cầu dài còn giữ worker Nginx cũ, cả hai container vẫn dùng RAM và lần deploy kế tiếp có thể phải chờ. Hai phiên bản web cùng dùng PostgreSQL qua mạng Compose hiện có, nên các thay đổi schema cần tương thích với cả hai trong lúc chuyển.
+
+**Kết quả v0.2.1 ngày 30/11/2026.** Hai máy ảo Debian 12 ARM64, mỗi máy 1 vCPU và tắt swap, được nâng từ v0.2.0 khi đang phục vụ app kho Go với 10.000 mặt hàng và PostgreSQL 16.16. Máy tạo tải bên ngoài xác minh tên miền và chứng chỉ bằng CA của bài thử, rồi gửi 10 yêu cầu HTTPS/giây qua Nginx, gồm 80% đọc và 20% ghi. Ba lần triển khai thành công có thời gian khởi động ứng dụng 3,5–6,5 giây. Một lần khác cố tình giữ ứng dụng mới ở HTTP 503. Những dòng đếm yêu cầu bên dưới chỉ tính các yêu cầu bắt đầu trong khi Panel đang xử lý lệnh deploy.
+
+| Phép kiểm tra | VPS 1 GiB | VPS 2 GiB |
+|---|---:|---:|
+| Yêu cầu HTTPS hợp lệ trong ba lần chuyển thành công | 257/257 | 259/259 |
+| Yêu cầu HTTPS hợp lệ khi Panel từ chối bản mới | 468/468 | 467/467 |
+| Yêu cầu 14 giây ở container cũ hoàn tất sau khi bản mới đã nhận truy cập | 3/3 | 3/3 |
+| RAM đỉnh / RAM khả dụng thấp nhất khi deploy (MiB, lấy mẫu mỗi 100 ms) | 360,1 / 620,8 | 366,4 / 1.619,0 |
+| Giao dịch khớp SQL / giao dịch đã báo ghi thành công trong toàn bài, kể cả dữ liệu trước nâng cấp | 302/302 | 301/301 |
+
+Khi container mới liên tục trả 503, API quản trị trả HTTP 502 cho lệnh deploy sau 46,8 giây trên VPS 1 GiB và 46,6 giây trên VPS 2 GiB. Khách tiếp tục đọc và ghi trên bản cũ. Qua cả bốn lượt tải, kể cả các khoảng trước và sau lệnh deploy, hai VPS lần lượt trả đúng **1.267/1.267** và **1.266/1.266** yêu cầu HTTPS. Máy tạo tải ghi nhận 0 yêu cầu gửi lại ở tầng HTTP. Cả hai VPS ghi nhận 0 lần OOM.
+
+Sau lượt phục hồi và một lần khởi động lại dịch vụ web qua Panel, app vẫn mở qua HTTPS. PostgreSQL giữ nguyên container, volume và mã định danh cluster. SHA-256 của các trường dữ liệu gốc trên 10.000 mặt hàng giữ nguyên (7faab7c8…f2f5b), tồn kho khớp với từng giao dịch đã xác nhận. Một tệp được ghi vào container cũ trong lúc chuyển cũng đọc lại được với đúng SHA-256 trên cả hai máy. [Tải báo cáo, mẫu RAM và sổ giao dịch thử nghiệm](https://github.com/nguyenduchoai/rustpanel/releases/download/v0.2.1/rollout-evidence.zip)
+
 ## Cài đặt trên VPS và đăng nhập bằng IP
 
 Dùng VPS **Debian hoặc Ubuntu có systemd**, CPU `x86_64` hoặc `aarch64`, có `git` và quyền `sudo`. Trong lúc cài, máy cần truy cập GitHub và kho gói phần mềm. Cho phép truy cập cổng HTTPS 443 tới VPS. Trình cài cũng thiết lập Nginx, Docker và tường lửa cho SSH, HTTP và HTTPS. Với máy đã có website, hãy sao lưu dữ liệu, cấu hình Nginx và các quy tắc tường lửa trước khi cài. [Script cài cục bộ](scripts/install-local.sh)
@@ -45,13 +65,15 @@ Dùng VPS **Debian hoặc Ubuntu có systemd**, CPU `x86_64` hoặc `aarch64`, c
 1. Tải bản phát hành. Thay IP minh họa `203.0.113.10` bằng địa chỉ mà trình duyệt của bạn dùng để tới VPS.
 
    ```sh
-   git clone --depth 1 --branch v0.2.0 https://github.com/nguyenduchoai/rustpanel.git
+   git clone --depth 1 --branch v0.2.1 https://github.com/nguyenduchoai/rustpanel.git
    cd rustpanel
    sudo ./scripts/install-local.sh --ip 203.0.113.10 --user admin
    ```
 
 2. Nhập mật khẩu Panel khi được hỏi. Mật khẩu này độc lập với tài khoản SSH. Trình cài chọn đúng binary cho CPU, đối chiếu SHA-256 và in URL cùng dấu vân tay SHA-256 của chứng chỉ.
 3. Mở `https://203.0.113.10/panel` bằng IP thật và đăng nhập. Mặc định trình cài tạo chứng chỉ tự ký chứa IP. Nếu trình duyệt yêu cầu xác nhận, đối chiếu dấu vân tay với kết quả trên console tin cậy của VPS. Nếu đã có chứng chỉ được trình duyệt tin cậy cho IP, truyền thêm `--cert /đường/dẫn/fullchain.pem --key /đường/dẫn/privkey.pem`. Chạy lại với hai đường dẫn này sau khi gia hạn chứng chỉ riêng.
+
+Nếu đang nâng cấp Panel cục bộ từ v0.2.0, tải tag v0.2.1 vào một thư mục mới và chạy lại trình cài với cùng IP và chứng chỉ đang dùng. Trình cài giữ tài khoản cục bộ hiện có.
 
 Các lệnh sau kiểm tra trạng thái dịch vụ, đặt lại tài khoản và xem nhật ký trên VPS.
 

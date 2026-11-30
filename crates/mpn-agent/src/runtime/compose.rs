@@ -1,10 +1,50 @@
+#[cfg(test)]
+#[path = "compose-web-tests.rs"]
+mod web_tests;
+
 use mpn_protocol::{
     GoExecutionMode, IsolationEngine, PythonRunnerMode, RuntimeConfig, RustExecutionMode,
     SiteConfig, ValidationError,
 };
 
 pub fn render_docker_compose(site: &SiteConfig) -> Result<Option<String>, ValidationError> {
+    render_compose(site, None)
+}
+
+pub(crate) struct WebService<'a> {
+    pub service: &'a str,
+    pub container: &'a str,
+    pub generation: &'a str,
+    pub published_port: u16,
+    pub root: &'a str,
+    pub mounts: &'a [String],
+}
+
+pub(crate) fn render_compose(
+    site: &SiteConfig,
+    web: Option<&WebService<'_>>,
+) -> Result<Option<String>, ValidationError> {
     site.validate()?;
+    let legacy_name = format!("mpn-{}", site.name);
+    let service = web.map_or("app", |s| s.service);
+    let container = web.map_or(legacy_name.as_str(), |s| s.container);
+    let published = web.map_or_else(
+        || site.runtime.internal_port().unwrap_or(0),
+        |s| s.published_port,
+    );
+    let root = web.map_or(site.root_dir.as_str(), |s| s.root);
+    let generation_label = web.map_or_else(String::new, |w| {
+        format!("      mpn.generation: \"{}\"\n", w.generation)
+    });
+    let mut mounts = String::new();
+    if let Some(web) = web {
+        for entry in web.mounts {
+            // A literal dollar in a mount path must survive Compose variable interpolation.
+            let value =
+                serde_json::to_string(&entry.replace('$', "$$")).expect("string serialization");
+            mounts.push_str(&format!("\n      - {value}"));
+        }
+    }
 
     if site.isolation == IsolationEngine::NativeSystemd {
         return Ok(None);
@@ -53,21 +93,21 @@ pub fn render_docker_compose(site: &SiteConfig) -> Result<Option<String>, Valida
             }
             let yaml = format!(
                 "services:\n\
-                 \x20 app:\n\
+                 \x20 {service}:\n\
                  \x20   image: node:{version}-alpine\n\
-                 \x20   container_name: mpn-{name}\n\
+                 \x20   container_name: {container}\n\
                  \x20   restart: unless-stopped\n\
                  \x20   working_dir: /app\n\
                  \x20   mem_limit: {mem}m\n\
                  \x20   command: [\"node\", \"{entry}\"]\n\
                  \x20   ports:\n\
-                 \x20     - \"127.0.0.1:{port}:{port}\"\n\
+                 \x20     - \"127.0.0.1:{published}:{port}\"\n\
                  \x20   environment:\n\
                  {env}\n\
                  \x20   volumes:\n\
-                 \x20     - {root}:/app\n\
+                 \x20     - {root}:/app{mounts}\n\
                  \x20   labels:\n\
-                 \x20     mpn.managed: \"true\"\n\
+                 {generation_label}\x20     mpn.managed: \"true\"\n\
                  \x20     mpn.site: \"{name}\"\n\
                  \x20     mpn.runtime: \"node-{version}\"\n",
                 name = site.name,
@@ -75,8 +115,7 @@ pub fn render_docker_compose(site: &SiteConfig) -> Result<Option<String>, Valida
                 mem = mem,
                 entry = entry_script,
                 port = internal_port,
-                env = env_lines.join("\n"),
-                root = site.root_dir
+                env = env_lines.join("\n")
             );
             Ok(Some(yaml))
         }
@@ -109,26 +148,30 @@ pub fn render_docker_compose(site: &SiteConfig) -> Result<Option<String>, Valida
                 "      PYTHONUNBUFFERED: \"1\"".to_string(),
                 format!("      PORT: \"{}\"", internal_port),
             ];
+            if web.is_some() && !env_vars.contains_key("UV_PROJECT_ENVIRONMENT") {
+                // uv sync must not replace packages that an outgoing Python process still imports.
+                env_lines.push("      UV_PROJECT_ENVIRONMENT: \"/opt/rustpanel/venv\"".into());
+            }
             for (k, v) in env_vars {
                 env_lines.push(format!("      {}: \"{}\"", k, v.replace('"', "\\\"")));
             }
             let yaml = format!(
                 "services:\n\
-                 \x20 app:\n\
+                 \x20 {service}:\n\
                  \x20   image: ghcr.io/astral-sh/uv:python{version}-alpine\n\
-                 \x20   container_name: mpn-{name}\n\
+                 \x20   container_name: {container}\n\
                  \x20   restart: unless-stopped\n\
                  \x20   working_dir: /app\n\
                  \x20   mem_limit: {mem}m\n\
                  \x20   command: [\"sh\", \"-c\", \"{run_cmd}\"]\n\
                  \x20   ports:\n\
-                 \x20     - \"127.0.0.1:{port}:{port}\"\n\
+                 \x20     - \"127.0.0.1:{published}:{port}\"\n\
                  \x20   environment:\n\
                  {env}\n\
                  \x20   volumes:\n\
-                 \x20     - {root}:/app\n\
+                 \x20     - {root}:/app{mounts}\n\
                  \x20   labels:\n\
-                 \x20     mpn.managed: \"true\"\n\
+                 {generation_label}\x20     mpn.managed: \"true\"\n\
                  \x20     mpn.site: \"{name}\"\n\
                  \x20     mpn.runtime: \"python-{version}\"\n",
                 name = site.name,
@@ -136,8 +179,7 @@ pub fn render_docker_compose(site: &SiteConfig) -> Result<Option<String>, Valida
                 mem = mem,
                 run_cmd = run_cmd,
                 port = internal_port,
-                env = env_lines.join("\n"),
-                root = site.root_dir
+                env = env_lines.join("\n")
             );
             Ok(Some(yaml))
         }
@@ -162,9 +204,15 @@ pub fn render_docker_compose(site: &SiteConfig) -> Result<Option<String>, Valida
                     cgo_enabled,
                 } => {
                     let cgo = if *cgo_enabled { "1" } else { "0" };
-                    format!(
-                        "CGO_ENABLED={cgo} go build -trimpath -o .mpn-bin/{binary_name} {package_path} && ./.mpn-bin/{binary_name}{args_str}"
-                    )
+                    if web.is_some() {
+                        format!(
+                            "mkdir -p /tmp/rustpanel-bin && CGO_ENABLED={cgo} go build -trimpath -o /tmp/rustpanel-bin/{binary_name} {package_path} && exec /tmp/rustpanel-bin/{binary_name}{args_str}"
+                        )
+                    } else {
+                        format!(
+                            "CGO_ENABLED={cgo} go build -trimpath -o .mpn-bin/{binary_name} {package_path} && ./.mpn-bin/{binary_name}{args_str}"
+                        )
+                    }
                 }
                 GoExecutionMode::PrebuiltBinary {
                     relative_binary_path,
@@ -177,22 +225,22 @@ pub fn render_docker_compose(site: &SiteConfig) -> Result<Option<String>, Valida
             }
             let yaml = format!(
                 "services:\n\
-                 \x20 app:\n\
+                 \x20 {service}:\n\
                  \x20   image: golang:{version}-alpine\n\
-                 \x20   container_name: mpn-{name}\n\
+                 \x20   container_name: {container}\n\
                  \x20   restart: unless-stopped\n\
                  \x20   working_dir: /app\n\
                  \x20   mem_limit: {mem}m\n\
                  \x20   command: [\"sh\", \"-c\", \"{start_cmd}\"]\n\
                  \x20   ports:\n\
-                 \x20     - \"127.0.0.1:{port}:{port}\"\n\
+                 \x20     - \"127.0.0.1:{published}:{port}\"\n\
                  \x20   environment:\n\
                  {env}\n\
                  \x20   volumes:\n\
-                 \x20     - {root}:/app\n\
+                 \x20     - {root}:/app{mounts}\n\
                  \x20     - mpn-gocache:/go/pkg/mod\n\
                  \x20   labels:\n\
-                 \x20     mpn.managed: \"true\"\n\
+                 {generation_label}\x20     mpn.managed: \"true\"\n\
                  \x20     mpn.site: \"{name}\"\n\
                  \x20     mpn.runtime: \"go-{version}\"\n\
                  volumes:\n\
@@ -202,8 +250,7 @@ pub fn render_docker_compose(site: &SiteConfig) -> Result<Option<String>, Valida
                 mem = mem,
                 start_cmd = start_cmd,
                 port = internal_port,
-                env = env_lines.join("\n"),
-                root = site.root_dir
+                env = env_lines.join("\n")
             );
             Ok(Some(yaml))
         }
@@ -238,22 +285,22 @@ pub fn render_docker_compose(site: &SiteConfig) -> Result<Option<String>, Valida
                     let mem = (*memory_mb).max(64);
                     format!(
                         "services:\n\
-                         \x20 app:\n\
+                         \x20 {service}:\n\
                          \x20   image: debian:bookworm-slim\n\
-                         \x20   container_name: mpn-{name}\n\
+                         \x20   container_name: {container}\n\
                          \x20   restart: unless-stopped\n\
                          \x20   working_dir: /app\n\
                          \x20   mem_limit: {mem}m\n\
                          \x20   command: [\"sh\", \"-c\", \"chmod +x ./{bin_rel} && exec ./{bin_rel}{args}\"]\n\
                          \x20   ports:\n\
-                         \x20     - \"127.0.0.1:{port}:{port}\"\n\
+                         \x20     - \"127.0.0.1:{published}:{port}\"\n\
                          \x20   environment:\n\
                          {env}\n\
                          \x20   volumes:\n\
-                         \x20     - {root}:/app\n\
+                         \x20     - {root}:/app{mounts}\n\
                          \x20     - /etc/ssl/certs:/etc/ssl/certs:ro\n\
                          \x20   labels:\n\
-                         \x20     mpn.managed: \"true\"\n\
+                         {generation_label}\x20     mpn.managed: \"true\"\n\
                          \x20     mpn.site: \"{name}\"\n\
                          \x20     mpn.runtime: \"rust-{version}\"\n",
                         name = site.name,
@@ -262,8 +309,7 @@ pub fn render_docker_compose(site: &SiteConfig) -> Result<Option<String>, Valida
                         bin_rel = relative_binary_path,
                         args = args_str,
                         port = internal_port,
-                        env = env_lines.join("\n"),
-                        root = site.root_dir
+                        env = env_lines.join("\n")
                     )
                 }
                 RustExecutionMode::BuildFromSource {
@@ -290,28 +336,40 @@ pub fn render_docker_compose(site: &SiteConfig) -> Result<Option<String>, Valida
                     } else {
                         format!(" --features {}", features.join(","))
                     };
+                    // Copy the final binary outside any shared bind mount. Updating a running
+                    // executable in place can fail with ETXTBSY while the old slot serves.
+                    let bin_dir = if web.is_some() {
+                        "/tmp/rustpanel-bin"
+                    } else {
+                        ".mpn-bin"
+                    };
+                    let executable = if web.is_some() {
+                        "/tmp/rustpanel-bin"
+                    } else {
+                        "./.mpn-bin"
+                    };
                     let start_cmd = format!(
-                        "cargo build --release{bin_flag}{feat_flag} --target-dir /cargo-target && mkdir -p .mpn-bin && cp /cargo-target/release/{bin_out} .mpn-bin/{binary_name} && exec ./.mpn-bin/{binary_name}{args_str}"
+                        "cargo build --release{bin_flag}{feat_flag} --target-dir /cargo-target && mkdir -p {bin_dir} && cp /cargo-target/release/{bin_out} {bin_dir}/{binary_name} && exec {executable}/{binary_name}{args_str}"
                     );
                     format!(
                         "services:\n\
-                         \x20 app:\n\
+                         \x20 {service}:\n\
                          \x20   image: rust:{img_tag}-bookworm\n\
-                         \x20   container_name: mpn-{name}\n\
+                         \x20   container_name: {container}\n\
                          \x20   restart: unless-stopped\n\
                          \x20   working_dir: /app\n\
                          \x20   mem_limit: {mem}m\n\
                          \x20   command: [\"sh\", \"-c\", \"{start_cmd}\"]\n\
                          \x20   ports:\n\
-                         \x20     - \"127.0.0.1:{port}:{port}\"\n\
+                         \x20     - \"127.0.0.1:{published}:{port}\"\n\
                          \x20   environment:\n\
                          {env}\n\
                          \x20   volumes:\n\
-                         \x20     - {root}:/app\n\
+                         \x20     - {root}:/app{mounts}\n\
                          \x20     - mpn-cargoreg:/usr/local/cargo/registry\n\
                          \x20     - mpn-target-{name}:/cargo-target\n\
                          \x20   labels:\n\
-                         \x20     mpn.managed: \"true\"\n\
+                         {generation_label}\x20     mpn.managed: \"true\"\n\
                          \x20     mpn.site: \"{name}\"\n\
                          \x20     mpn.runtime: \"rust-{version}\"\n\
                          volumes:\n\
@@ -323,8 +381,7 @@ pub fn render_docker_compose(site: &SiteConfig) -> Result<Option<String>, Valida
                         mem = mem,
                         start_cmd = start_cmd,
                         port = internal_port,
-                        env = env_lines.join("\n"),
-                        root = site.root_dir
+                        env = env_lines.join("\n")
                     )
                 }
             };

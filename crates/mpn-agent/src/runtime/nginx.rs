@@ -1,6 +1,13 @@
 use mpn_protocol::{RuntimeConfig, SiteConfig, SslMode, ValidationError};
 
 pub fn render_nginx_vhost(site: &SiteConfig) -> Result<String, ValidationError> {
+    render_vhost(site, None)
+}
+
+pub(crate) fn render_vhost(
+    site: &SiteConfig,
+    web: Option<(u16, &str, &str)>,
+) -> Result<String, ValidationError> {
     site.validate()?;
 
     if let Some(custom) = &site.custom_vhost {
@@ -10,6 +17,9 @@ pub fn render_nginx_vhost(site: &SiteConfig) -> Result<String, ValidationError> 
     }
 
     let route_marker = crate::site_lifecycle::site_marker(&site.name);
+    let generation_header = web.map_or_else(String::new, |(_, _, token)| {
+        format!("    add_header X-MPN-Generation {token} always;\n    proxy_hide_header X-MPN-Generation;\n")
+    });
     let server_names = site.hostnames.join(" ");
     let tls_enabled = !matches!(site.ssl_mode, SslMode::None);
     let mut blocks = Vec::new();
@@ -110,7 +120,8 @@ pub fn render_nginx_vhost(site: &SiteConfig) -> Result<String, ValidationError> 
              \x20       proxy_set_header X-Forwarded-Proto $scheme;\n\
              \x20       proxy_set_header Upgrade $http_upgrade;\n\
              \x20       proxy_set_header Connection \"upgrade\";\n\
-             \x20   }}"
+             \x20   }}",
+            internal_port = web.map_or(*internal_port, |(port, _, _)| port)
         ),
         RuntimeConfig::Proxy {
             upstream_url,
@@ -141,7 +152,7 @@ pub fn render_nginx_vhost(site: &SiteConfig) -> Result<String, ValidationError> 
          \x20   root {root_dir}{public_suffix};\n    disable_symlinks if_not_owner from=$document_root;\n\n\
          \x20   access_log /var/log/mpn/sites/{name}/access.log;\n\
          \x20   error_log /var/log/mpn/sites/{name}/error.log warn;\n\n\
-         \x20   add_header X-MPN-Route {route_marker} always;\n\
+         {generation_header}\x20   add_header X-MPN-Route {route_marker} always;\n\
          \x20   proxy_hide_header X-MPN-Route;\n\
          \x20   fastcgi_hide_header X-MPN-Route;\n\
          \x20   server_tokens off;\n\
@@ -160,7 +171,7 @@ pub fn render_nginx_vhost(site: &SiteConfig) -> Result<String, ValidationError> 
          \x20   }}\n\
          }}\n",
         name = site.name,
-        root_dir = site.root_dir
+        root_dir = web.map_or(site.root_dir.as_str(), |(_, root, _)| root)
     ));
 
     Ok(blocks.join("\n\n"))

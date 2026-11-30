@@ -52,6 +52,15 @@ pub(crate) fn site_marker(site: &str) -> String {
 }
 
 pub(crate) fn probe(hosts: &[String], tls: bool, site: Option<&str>) -> Result<String, String> {
+    probe_generation(hosts, tls, site, None)
+}
+
+pub(crate) fn probe_generation(
+    hosts: &[String],
+    tls: bool,
+    site: Option<&str>,
+    generation: Option<&str>,
+) -> Result<String, String> {
     let (scheme, port) = if tls { ("https", 443) } else { ("http", 80) };
     for host in hosts {
         let mut last = String::new();
@@ -79,14 +88,16 @@ pub(crate) fn probe(hosts: &[String], tls: bool, site: Option<&str>) -> Result<S
             let headers = String::from_utf8_lossy(&out.stdout);
             let code = headers.lines().last().unwrap_or("");
             let marker = site.map(site_marker);
-            let routed = marker.as_ref().is_none_or(|expected| {
+            let has_header = |name: &str, expected: &str| {
                 headers
                     .lines()
                     .filter_map(|line| line.split_once(':'))
-                    .any(|(key, value)| {
-                        key.eq_ignore_ascii_case("X-MPN-Route") && value.trim() == expected
-                    })
-            });
+                    .any(|(key, value)| key.eq_ignore_ascii_case(name) && value.trim() == expected)
+            };
+            let routed = marker
+                .as_deref()
+                .is_none_or(|v| has_header("X-MPN-Route", v))
+                && generation.is_none_or(|v| has_header("X-MPN-Generation", v));
             if routed && out.status.success() && matches!(code.parse::<u16>(), Ok(200..=399)) {
                 last.clear();
                 break;

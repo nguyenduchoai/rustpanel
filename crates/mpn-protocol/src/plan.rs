@@ -103,6 +103,10 @@ pub enum PlanStep {
         compose_file_path: String,
         root_dir: String,
     },
+    /// Start the replacement HTTP service, verify its response, then switch the Nginx route.
+    RolloutComposeWeb {
+        site: Box<crate::site::SiteConfig>,
+    },
     /// Bật/tắt ModSecurity + OWASP CRS cho site (`/etc/nginx/xgo-waf/site-<name>.conf`).
     /// Nếu VPS chưa cài WAF, bước này được bỏ qua an toàn (không làm hỏng Nginx).
     ConfigureWaf {

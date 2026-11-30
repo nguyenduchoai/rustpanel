@@ -104,7 +104,7 @@ echo "    RAM=${MEM_MB}MB, SSH ports: ${SSH_PORTS}"
 
 # ---------------------------------------------------------------------------
 log "[2/10] Cài gói nền: Nginx, Git, curl, unzip..."
-pkg_install ca-certificates curl git unzip tar nginx || warn "Một số gói nền cài lỗi"
+pkg_install ca-certificates curl git python3 unzip tar nginx || warn "Một số gói nền cài lỗi"
 command -v nginx >/dev/null 2>&1 || die "Không cài được Nginx"
 
 # Certbot creates the HTTP-01 challenge before the production vhost is enabled.

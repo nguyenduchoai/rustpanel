@@ -3,6 +3,7 @@ pub mod docker_sock;
 pub mod executor;
 mod local_ownership;
 mod operation_journal;
+mod release_source;
 pub mod root_client;
 pub mod root_helper;
 pub mod runtime;
@@ -12,6 +13,7 @@ mod site_binding;
 pub mod site_files;
 mod site_lifecycle;
 pub mod telemetry;
+mod web_rollout;
 pub mod tls_pin;
 
 pub use executor::{
@@ -251,7 +253,7 @@ mod tests {
         assert!(plan
             .steps
             .iter()
-            .any(|s| matches!(s, PlanStep::DeployDockerComposeStack { .. })));
+            .any(|s| matches!(s, PlanStep::RolloutComposeWeb { .. })));
         let compose = plan
             .generated_docker_compose
             .expect("Should generate docker-compose.yml");

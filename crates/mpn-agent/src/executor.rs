@@ -107,33 +107,50 @@ pub fn build_site_plan(site: &SiteConfig) -> Result<ExecutionPlan, ValidationErr
                     owner: site.system_user.clone(),
                 });
             }
-            steps.push(PlanStep::WriteConfigFile {
-                path: compose_path.clone(),
-                content: compose_yaml.clone(),
-                mode: "0644".to_string(),
-                description: format!("Tạo Docker Compose Bind-Mount cho {}", site.name),
-            });
-            steps.push(PlanStep::DeployDockerComposeStack {
-                project_name: format!("mpn-{}", site.name),
-                compose_file_path: compose_path,
-                root_dir: compose_dir,
-            });
-            steps.push(PlanStep::ConfigureWaf {
-                site_name: site.name.clone(),
-                mode: site.waf_mode,
-            });
-            steps.push(PlanStep::WriteConfigFile {
-                path: format!("/etc/nginx/conf.d/{}.conf", site.name),
-                content: nginx_vhost.clone(),
-                mode: "0644".to_string(),
-                description: format!("Nginx Reverse Proxy cho {}", site.name),
-            });
-            steps.push(PlanStep::ValidateAndReloadNginx {
-                test_cmd: "nginx -t".to_string(),
-                reload_cmd: "systemctl reload nginx".to_string(),
-            });
+            if site.runtime.internal_port().is_some()
+                && site.custom_vhost.as_deref().is_none_or(|s| s.trim().is_empty())
+            {
+                steps.push(PlanStep::ConfigureWaf {
+                    site_name: site.name.clone(),
+                    mode: site.waf_mode,
+                });
+                if tls {
+                    steps.push(PlanStep::EnsureSiteCertificate {
+                        site_name: site.name.clone(),
+                        hostnames: site.hostnames.clone(),
+                        mode: site.ssl_mode.clone(),
+                    });
+                }
+                steps.push(PlanStep::RolloutComposeWeb { site: Box::new(site.clone()) });
+            } else {
+                steps.push(PlanStep::WriteConfigFile {
+                    path: compose_path.clone(),
+                    content: compose_yaml.clone(),
+                    mode: "0644".to_string(),
+                    description: format!("Tạo Docker Compose Bind-Mount cho {}", site.name),
+                });
+                steps.push(PlanStep::DeployDockerComposeStack {
+                    project_name: format!("mpn-{}", site.name),
+                    compose_file_path: compose_path,
+                    root_dir: compose_dir,
+                });
+                steps.push(PlanStep::ConfigureWaf {
+                    site_name: site.name.clone(),
+                    mode: site.waf_mode,
+                });
+                steps.push(PlanStep::WriteConfigFile {
+                    path: format!("/etc/nginx/conf.d/{}.conf", site.name),
+                    content: nginx_vhost.clone(),
+                    mode: "0644".to_string(),
+                    description: format!("Nginx Reverse Proxy cho {}", site.name),
+                });
+                steps.push(PlanStep::ValidateAndReloadNginx {
+                    test_cmd: "nginx -t".to_string(),
+                    reload_cmd: "systemctl reload nginx".to_string(),
+                });
 
-            finish_plan(&mut steps);
+                finish_plan(&mut steps);
+            }
             let summary = format!(
                 "Triển khai '{}' ({} • Docker Compose + Bind Mount, Tên miền: {}) gồm {} bước gọn sạch",
                 site.name,
@@ -508,6 +525,13 @@ pub(crate) fn execute_site_plan(
     let mut snapshot = TransactionalFileSnapshot::new();
     let mut units = Vec::new();
     // Refuse stale panel data before Git/build steps can change the work tree.
+    // The rolling controller stages Git and dotenv together on the candidate release.
+    let rolling = matches!(plan.steps.last(), Some(PlanStep::RolloutComposeWeb { .. }));
+    let displaced = if rolling { None } else {
+        crate::web_rollout::DisplacedWeb::capture(&plan.site_name)?
+    };
+    let rolling_env = dotenv.map(|(_, text, expected)| (text, expected));
+    let dotenv = dotenv.filter(|_| !rolling);
     let mut previous_env = None;
     let mut env_written = false;
     if let Some((site, _, expected)) = dotenv {
@@ -550,7 +574,13 @@ pub(crate) fn execute_site_plan(
                 let enabled = run_cmd_checked("systemctl", &["is-enabled", unit_name]).is_ok();
                 units.push((unit_name, enabled, active));
             }
-            execute_step(step, &mut snapshot, preserve_git_worktree)
+            match step {
+                PlanStep::RolloutComposeWeb { site } => {
+                    crate::web_rollout::deploy(site, preserve_git_worktree, rolling_env)
+                }
+                PlanStep::SyncGitCodebase { .. } if rolling => Ok("Staging Git with the replacement web service".into()),
+                _ => execute_step(step, &mut snapshot, preserve_git_worktree),
+            }
         })();
         match step_res {
             Ok(msg) => logs.push(msg),
@@ -633,6 +663,9 @@ pub(crate) fn execute_site_plan(
                 return Err(format!("Deployment failed: {err}. Config rollback: {:?}; Nginx recovery: {:?}; environment recovery: {:?}; service recovery errors: {:?}",restored,nginx,env_rollback,services));
             }
         }
+    }
+    if let Some(old) = displaced {
+        old.retire(&plan.site_name);
     }
     Ok(logs)
 }
@@ -1011,6 +1044,7 @@ fn execute_step(
             }
             Ok(format!("Đã kích hoạt systemd service {}", unit_name))
         }
+        PlanStep::RolloutComposeWeb { .. } => Err("Rolling service needs a deployment context".into()),
         PlanStep::DeployDockerComposeStack {
             project_name,
             compose_file_path,
@@ -1230,18 +1264,19 @@ pub fn control_site_service_exec(
             RuntimeConfig::Static { .. } | RuntimeConfig::Proxy { .. }
         )
     {
-        let compose_path = format!("{}/{}/docker-compose.yml", COMPOSE_ROOT, site.name);
-        if !Path::new(&compose_path).is_file() {
-            return Err("Site Compose manifest is missing".into());
-        }
-        {
+        let sub = if action_arg == "reload" { "restart" } else { action_arg };
+        let cli = crate::docker_sock::resolve_docker_cli();
+        if let Some(id) = crate::web_rollout::active_container(&site.name)? {
+            run_cmd_checked(&cli, &[sub, &id])?;
+            if sub != "stop" {
+                crate::web_rollout::wait_for_active(site, &id)?;
+            }
+        } else {
+            let compose_path = format!("{}/{}/docker-compose.yml", COMPOSE_ROOT, site.name);
+            if !Path::new(&compose_path).is_file() {
+                return Err("Site Compose manifest is missing".into());
+            }
             let project = format!("mpn-{}", site.name);
-            let sub = if action_arg == "reload" {
-                "restart"
-            } else {
-                action_arg
-            };
-            let cli = crate::docker_sock::resolve_docker_cli();
             run_cmd_checked(&cli, &["compose", "-p", &project, "-f", &compose_path, sub])?;
         }
     } else {
@@ -1348,14 +1383,18 @@ pub fn remove_site_transactional(
 
     let compose_dir = format!("{}/{}", COMPOSE_ROOT, site.name);
     let compose_path = format!("{}/docker-compose.yml", compose_dir);
-    if Path::new(&compose_path).exists() {
+    let has_web_slots = crate::web_rollout::installed(&site.name);
+    let rolling = has_web_slots && crate::web_rollout::active_generation(&site.name)?.is_some();
+    if !rolling && Path::new(&compose_path).exists() {
         let project = format!("mpn-{}", site.name);
         let cli = crate::docker_sock::resolve_docker_cli();
         run_cmd_checked(
             &cli,
-            &["compose", "-p", &project, "-f", &compose_path, "down"],
+            &["compose", "-p", &project, "-f", &compose_path, "rm", "--stop", "--force"],
         )?;
-        fs::remove_dir_all(&compose_dir).map_err(|e| e.to_string())?;
+        if !has_web_slots {
+            fs::remove_dir_all(&compose_dir).map_err(|e| e.to_string())?;
+        }
         logs.push(format!("Removed Compose stack {}", project));
     }
 
@@ -1400,14 +1439,17 @@ pub fn remove_site_transactional(
             err
         ));
     }
+    if has_web_slots {
+        crate::web_rollout::remove(&site.name, rolling)?;
+        logs.push(format!("Removed the managed web containers for '{}'", site.name));
+    }
     logs.push(format!("Removed Nginx & WAF configs for '{}'", site.name));
 
     if purge_files
         && crate::site_binding::managed_layout(site)
         && Path::new(&site.root_dir).exists()
     {
-        fs::remove_dir_all(&site.root_dir)
-            .map_err(|e| format!("Failed purging {}: {}", site.root_dir, e))?;
+        crate::release_source::purge(site)?;
         logs.push(format!("Purged site directory {}", site.root_dir));
     }
 

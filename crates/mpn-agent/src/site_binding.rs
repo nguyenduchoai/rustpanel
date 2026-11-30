@@ -84,7 +84,7 @@ fn open_dir(path: &Path) -> Result<fs::File, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn secure_parent(path: &Path) -> Result<(), String> {
+pub(crate) fn secure_parent(path: &Path) -> Result<(), String> {
     for p in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
         let f = open_dir(p)?;
         let m = f.metadata().map_err(|e| e.to_string())?;
@@ -249,7 +249,8 @@ pub(crate) fn authorize(site: &SiteConfig, deploy: bool) -> Result<(), String> {
     if !deploy && b.uid == Some(uid) {
         let root = Path::new(&site.root_dir);
         secure_parent(root.parent().unwrap())?;
-        let file = open_dir(root)?;
+        let backing = crate::release_source::backing_root(root)?;
+        let file = open_dir(&backing)?;
         if file.metadata().map_err(|e| e.to_string())?.uid() != uid {
             return Err("Site root ownership has changed".into());
         }
@@ -279,10 +280,22 @@ pub(crate) fn authorize(site: &SiteConfig, deploy: bool) -> Result<(), String> {
     let web_gid = crate::root_helper::lookup_gid("www-data")
         .or_else(|| crate::root_helper::lookup_gid("nginx"))
         .ok_or("Missing Nginx worker group")?;
-    provision_dir(root, uid, web_gid, 0o750, false)?;
+    let backing = crate::release_source::backing_root(root)?;
+    provision_dir(&backing, uid, web_gid, 0o750, false)?;
     if b.uid != Some(uid) {
         b.uid = Some(uid);
         store(&b)?;
     }
     Ok(())
+}
+
+pub(crate) fn registered_root(site: &str) -> Result<Option<(String, String)>, String> {
+    if !mpn_protocol::site::is_valid_site_name(site) {
+        return Err("Invalid site name".into());
+    }
+    let path = Path::new(REGISTRY).join(format!("{site}.json"));
+    if !path.try_exists().map_err(|e| e.to_string())? { return Ok(None); }
+    let binding = load(&path)?;
+    if binding.site != site { return Err("Unexpected site binding".into()); }
+    Ok(Some((binding.root, binding.user)))
 }

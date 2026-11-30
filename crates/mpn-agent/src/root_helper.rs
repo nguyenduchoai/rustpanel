@@ -334,6 +334,7 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
         let deploy = matches!(cmd, RootRequest::DeploySite { .. });
         crate::local_ownership::authorize(site, local, deploy)?;
         crate::site_binding::authorize(site, deploy)?;
+        crate::web_rollout::recover(site)?;
         let (msg, data) = match cmd {
             RootRequest::DeploySite {
                 dotenv_content,

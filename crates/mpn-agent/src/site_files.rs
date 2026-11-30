@@ -184,11 +184,19 @@ pub(crate) fn call_if(
     bytes: &[u8],
     expected: Option<&str>,
 ) -> Result<Option<Vec<u8>>, String> {
+    let (root, path) = crate::release_source::file_location(Path::new(&site.root_dir), path)?;
+    call_at(&site.system_user, &root, action, &path, mode, bytes, expected)
+}
+
+pub(crate) fn call_at(
+    owner: &str, root: &Path, action: &str, path: &str, mode: &str,
+    bytes: &[u8], expected: Option<&str>,
+) -> Result<Option<Vec<u8>>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut child = Command::new("runuser")
-        .args(["-u", &site.system_user, "--"])
+        .args(["-u", owner, "--"])
         .arg(exe)
-        .args(["site-file", action, &site.root_dir, path, mode])
+        .args(["site-file", action]).arg(root).args([path, mode])
         .args(expected)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
