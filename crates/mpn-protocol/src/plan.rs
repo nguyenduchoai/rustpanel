@@ -1,6 +1,16 @@
 use crate::site::WafMode;
 use serde::{Deserialize, Serialize};
 
+/// A runtime value available only to the root helper that built the plan.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ServiceEnvironment(pub String);
+
+impl std::fmt::Debug for ServiceEnvironment {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("[private environment]")
+    }
+}
+
 /// Mỗi bước thay đổi hệ thống hoặc cập nhật Codebase trên VPS được mô tả tường minh,
 /// không nối chuỗi shell, cho phép xem trước (Dry-Run Plan) và tự động khôi phục (Rollback) nếu có bước thất bại.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -86,6 +96,11 @@ pub enum PlanStep {
         root_dir: String,
         owner: String,
         command: String,
+    },
+    WriteServiceEnvironment {
+        path: String,
+        #[serde(skip)]
+        content: Option<ServiceEnvironment>,
     },
     WriteConfigFile {
         path: String,

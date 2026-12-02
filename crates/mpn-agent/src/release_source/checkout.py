@@ -1,5 +1,7 @@
 """Run only as the site account. Both Docker bind sources are root-anchored directories."""
 import ctypes
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -86,16 +88,20 @@ def project(base, dest, rel, bank):
     out.symlink_to(target)
 
 
-def stage(base, dest, url, branch, preserve):
+def clean_revision(base, url):
+    origin = git(base, "config", "--local", "--get-all", "remote.origin.url").stdout
+    if os.fsdecode(origin).strip() != url:
+        raise ValueError("The VPS Git remote differs from the configured repository")
+    if git(base, "diff", "--quiet", "--", check=False).returncode or git(base, "diff", "--cached", "--quiet", "--", check=False).returncode:
+        raise ValueError("The active Git checkout contains local edits. Commit or preserve them before deploying.")
+    return git(base, "rev-parse", "--verify", "HEAD").stdout.strip().decode("ascii")
+
+
+def stage(base, dest, url, branch, mode):
     old_commit = None
     if url:
-        if preserve and (base / ".git").is_dir():
-            origin = git(base, "config", "--local", "--get-all", "remote.origin.url").stdout
-            if os.fsdecode(origin).strip() != url:
-                raise ValueError("The VPS Git remote differs from the configured repository")
-            git(base, "diff", "--quiet", "--")
-            git(base, "diff", "--cached", "--quiet", "--")
-            old_commit = git(base, "rev-parse", "--verify", "HEAD").stdout.strip()
+        if checkout(base):
+            old_commit = clean_revision(base, url)
         # A standalone object database never changes the outgoing release's HEAD or worktree.
         args = ["git", "clone", "--quiet", "--single-branch", "--branch", branch]
         if old_commit is None:
@@ -103,8 +109,69 @@ def stage(base, dest, url, branch, preserve):
         subprocess.run([*args, "--", url, dest], capture_output=True, check=True)
         if old_commit:
             git(dest, "merge-base", "--is-ancestor", old_commit, "HEAD")
+        (dest / ".git/rustpanel-base").write_text(old_commit or "")
+    if mode == "native":
+        return
     for rel in untracked(base, use_git=bool(url)):
         project(base, dest, rel, dest.parent)
+
+
+def verify_base(base, dest, url):
+    expected = (dest / ".git/rustpanel-base").read_text()
+    if (clean_revision(base, url) if checkout(base) else "") != expected:
+        raise ValueError("The active commit changed while the candidate was building.")
+
+
+def fingerprint(path):
+    if path.is_symlink():
+        return "link:" + os.readlink(path)
+    if not path.is_file():
+        raise ValueError("Unexpected special file in candidate build output")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def built_files(root):
+    result = git(root, "ls-files", "-z", "--others", "--").stdout
+    return {os.fsdecode(name): fingerprint(root / os.fsdecode(name)) for name in result.split(b"\0")
+            if name and name != b".env"}
+
+
+def attach_native(base, dest, refresh=False):
+    # Only build products were allowed into the isolated tree before this point. Record them
+    # separately so the next checkout may replace them but cannot clobber uploads/hotfixes.
+    manifest = Path(".git/rustpanel-built-files")
+    generated = json.loads((dest / manifest).read_text()) if refresh else built_files(dest)
+    old = json.loads((base / manifest).read_text()) if checkout(base) and (base / manifest).is_file() else {}
+    if not refresh:
+        (dest / manifest).write_text(json.dumps(generated))
+    def attach(rel):
+        src, out = base / rel, dest / rel
+        key = os.fspath(rel)
+        if out.is_symlink() and src.exists() and out.exists() and os.path.samefile(src, out):
+            return
+        if src.is_dir() and not src.is_symlink():
+            # Share whole writable directories when no build products exist below them.
+            if not exists(out) and not any(p.startswith(key + "/") for p in old):
+                project(base, dest, rel, dest.parent)
+                return
+            if exists(out) and (out.is_symlink() or not out.is_dir()):
+                raise ValueError("A new release conflicts with an existing application directory")
+            for child in src.iterdir():
+                attach(rel / child.name)
+            return
+        if key in old and old[key] == fingerprint(src):
+            return
+        if exists(out):
+            if key in generated and fingerprint(src) == generated[key]:
+                return
+            raise ValueError("A new Git or generated file conflicts with existing site data: " + key)
+        project(base, dest, rel, dest.parent)
+    for rel in untracked(base):
+        attach(rel)
 
 
 def clear(root):
@@ -169,7 +236,31 @@ def main():
     mode = sys.argv[1]
     base = Path.cwd()
     if mode == "stage":
-        stage(base, Path(sys.argv[2]).resolve(strict=True), sys.argv[3], sys.argv[4], sys.argv[5] == "preserve")
+        stage(base, Path(sys.argv[2]).resolve(strict=True), sys.argv[3], sys.argv[4], sys.argv[5])
+    elif mode in ("native-attach", "native-refresh"):
+        attach_native(base, Path(sys.argv[2]).resolve(strict=True), refresh=mode == "native-refresh")
+    elif mode == "verify-base":
+        verify_base(base, Path(sys.argv[2]), sys.argv[3])
+    elif mode == "retire-native":
+        # These are outputs recorded before runtime data was attached. Only remove unmodified
+        # outputs. A local override or sibling data file goes through the regular retirement rules.
+        manifest = base / ".git/rustpanel-built-files"
+        if manifest.is_file():
+            for name, expected in json.loads(manifest.read_text()).items():
+                rel = Path(name)
+                if rel.is_absolute() or ".." in rel.parts or ".git" in rel.parts:
+                    raise ValueError("Invalid generated release path")
+                file = base / rel
+                if not any((base / p).is_symlink() for p in rel.parents) and exists(file) and fingerprint(file) == expected:
+                    file.unlink()
+                    parent = file.parent
+                    while parent != base:
+                        try:
+                            parent.rmdir()
+                        except OSError:
+                            break
+                        parent = parent.parent
+        retire(base, Path(sys.argv[2]).resolve(strict=True))
     elif mode == "retire":
         retire(base, Path(sys.argv[2]))
     elif mode == "legacy":

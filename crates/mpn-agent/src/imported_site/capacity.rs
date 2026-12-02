@@ -19,6 +19,12 @@ fn available(path: &Path) -> Result<u64, String> {
     Ok(u64::try_from(bytes).unwrap_or(u64::MAX))
 }
 
+pub(crate) fn require_recovery_space(path: &Path, bytes: u64) -> Result<(), String> {
+    if available(path)? < bytes.checked_add(RESERVE).ok_or("Invalid recovery size")? {
+        Err("Not enough space to recover the site and keep the 512 MiB disk reserve".into())
+    } else { Ok(()) }
+}
+
 pub(super) fn preflight(path: &Path, docker_dir: &Path, m: &ImportManifest) -> Result<(), String> {
     let sql = m.database_bytes.first().copied().unwrap_or(0);
     // During extraction both a verified tar and a materialized tree exist; the tar is

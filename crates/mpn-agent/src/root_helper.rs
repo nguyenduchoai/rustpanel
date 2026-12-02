@@ -85,6 +85,9 @@ pub async fn run_root_helper(sock_path: &str) -> Result<(), String> {
         warn!("mpn-root KHÔNG chạy bằng root — chỉ dùng cho môi trường phát triển");
     }
 
+    if is_real_system_execution() {
+        crate::executor::staged_journal::recover_registered();
+    }
     let allowed = Arc::new(allowed_peer_uids());
     let exec_lock = Arc::new(Mutex::new(()));
     info!(
@@ -155,7 +158,7 @@ async fn handle_connection(
 pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
     match req {
         RootRequest::Ping => RootResponse::ok("pong"),
-        req @ (RootRequest::BackupTargets | RootRequest::QueryBackupJob { .. } | RootRequest::BackupSnapshots { .. } | RootRequest::BackupJob { .. }) => {
+        req @ (RootRequest::BackupTargets | RootRequest::RecoveryCatalog { .. } | RootRequest::ValidateRecoverySource { .. } | RootRequest::QueryBackupJob { .. } | RootRequest::BackupSnapshots { .. } | RootRequest::BackupJob { .. }) => {
             crate::backups::dispatch(&req, exec_lock)
         }
         RootRequest::DockerInspect { include_images } => {
@@ -191,10 +194,9 @@ pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
                 lock.is_err(),
             )
         }
-        RootRequest::SiteOperation {
-            operation_id,
-            command,
-        } => {
+        RootRequest::SiteOperation { operation_id, command }
+        | RootRequest::StagedGitOperation { operation_id, command }
+        | RootRequest::PrivateEnvironmentOperation { operation_id, command } => {
             if !is_real_system_execution() {
                 return RootResponse::err("Live root helper required");
             }
@@ -214,7 +216,7 @@ pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
             let _guard = exec_lock.lock().unwrap_or_else(|p| p.into_inner());
             apply_site_command(&command)
         }
-        RootRequest::LocalSiteCommand { .. } | RootRequest::ImportLocalSite { .. } => RootResponse::err("Local site changes require an operation receipt"),
+        RootRequest::LocalSiteCommand { .. } | RootRequest::RecoverLocalSite { .. } | RootRequest::ImportLocalSite { .. } => RootResponse::err("Local site changes require an operation receipt"),
         RootRequest::Docker { op } => {
             let mutating = !matches!(
                 op,
@@ -312,7 +314,7 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
     let result = (|| -> Result<RootResponse, String> {
         let (cmd, local) = match cmd {
             RootRequest::LocalSiteCommand { owner_id, create, command } => {
-                if !matches!(command.as_ref(), RootRequest::DeploySite { dotenv_content: None, dotenv_expected_sha256: None, .. } | RootRequest::ControlSiteService { .. } | RootRequest::ImportLocalSite { .. }) {
+                if !matches!(command.as_ref(), RootRequest::DeploySite { dotenv_content: None, dotenv_expected_sha256: None, .. } | RootRequest::ControlSiteService { .. } | RootRequest::RecoverLocalSite { .. } | RootRequest::ImportLocalSite { .. }) {
                     return Err("Unsupported local site command".into());
                 }
                 (command.as_ref(), Some((*owner_id, *create)))
@@ -321,6 +323,7 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
         };
         let site = match cmd {
             RootRequest::DeploySite { site, .. }
+            | RootRequest::RecoverLocalSite { site, .. }
             | RootRequest::ImportLocalSite { site, .. }
             | RootRequest::RemoveSite { site, .. }
             | RootRequest::ControlSiteService { site, .. }
@@ -335,7 +338,12 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
                 "Live root helper required; dry-run cannot acknowledge a site mutation".into(),
             );
         }
-        let deploy = matches!(cmd, RootRequest::DeploySite { .. } | RootRequest::ImportLocalSite { .. });
+        let deploy = matches!(cmd, RootRequest::DeploySite { .. } | RootRequest::RecoverLocalSite { .. } | RootRequest::ImportLocalSite { .. });
+        if let RootRequest::RecoverLocalSite { source, .. } = cmd {
+            if !source.valid() || !matches!(local, Some((_, true))) {
+                return Err("Recovery requires a new local site and an identified snapshot".into());
+            }
+        }
         let import = if let RootRequest::ImportLocalSite { job_id, .. } = cmd {
             let (owner, true) = local.ok_or("A local site registration is required for import")? else {
                 return Err("Import requires the initial local site registration".into());
@@ -349,6 +357,7 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
             crate::imported_site::prepare(site,job,owner)?;
         }
         crate::site_binding::authorize(site, deploy)?;
+        crate::executor::staged_journal::recover(site)?;
         crate::web_rollout::recover(site)?;
         let (msg, data) = match cmd {
             RootRequest::DeploySite {
@@ -361,12 +370,11 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
                 }
                 let wordpress = local.is_some() && crate::imported_site::is_wordpress(site)?;
                 let plan = crate::executor::build_site_plan_with_import(site, wordpress).map_err(|e| e.to_string())?;
-                crate::executor::execute_site_plan(
-                    &plan,
+                crate::executor::execute_managed_site(
+                    site, &plan, wordpress,
                     dotenv_content
                         .as_deref()
                         .map(|c| (site, c, dotenv_expected_sha256.as_deref())),
-                    local.is_some(),
                 )?;
                 (
                     "Site deployed and verified".into(),
@@ -374,6 +382,14 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
                         serde_json::json!({"site_health":"running","current_commit":crate::site_lifecycle::revision(site)}),
                     ),
                 )
+            }
+            RootRequest::RecoverLocalSite { source, .. } => {
+                let owner = local.ok_or("Missing local recovery owner")?.0;
+                crate::imported_site::recovery::prepare(site, owner, source)?;
+                let wordpress = crate::imported_site::is_wordpress(site)?;
+                let plan = crate::executor::build_site_plan_with_import(site, wordpress).map_err(|e| e.to_string())?;
+                crate::executor::execute_site_plan(&plan, None, true)?;
+                ("Recovered site and route verified".into(), Some(serde_json::json!({"site_health":"running","snapshot":source.snapshot})))
             }
             RootRequest::ImportLocalSite { .. } => {
                 let wordpress = local.is_some() && crate::imported_site::is_wordpress(site)?;

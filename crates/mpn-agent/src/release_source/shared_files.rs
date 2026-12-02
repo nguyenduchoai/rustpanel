@@ -7,9 +7,12 @@ use std::{
 /// Only these links created by the projection may cross into the site's two data mounts.
 /// The actual file operation still uses descriptor-relative O_NOFOLLOW traversal as the site.
 pub(crate) fn file_location(root: &Path, name: &str) -> Result<(PathBuf, String), String> {
-    let live = backing_root(root)?;
+    release_file_location(root, &backing_root(root)?, name)
+}
+
+pub(crate) fn release_file_location(root: &Path, live: &Path, name: &str) -> Result<(PathBuf, String), String> {
     if live == root {
-        return Ok((live, name.to_owned()));
+        return Ok((live.to_owned(), name.to_owned()));
     }
     let bank = store(root)?;
     let rel = Path::new(name);
@@ -42,5 +45,5 @@ pub(crate) fn file_location(root: &Path, name: &str) -> Result<(PathBuf, String)
             Err(e) => return Err(err(e)),
         }
     }
-    Ok((live, name.to_owned()))
+    Ok((live.to_owned(), name.to_owned()))
 }

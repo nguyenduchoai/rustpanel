@@ -55,23 +55,28 @@ impl SiteManager {
                     entry.owner_id,
                     entry.config.clone(),
                     entry.import_job,
+                    entry.recovery.clone(),
                 )
             }))
         })?;
-        let Some((op, owner, site, import_job)) = work else {
+        let Some((op, owner, site, import_job, recovery)) = work else {
             return Ok(());
         };
-        let outcome = match self.query(&op).await {
+        let expected_snapshot = recovery
+            .as_ref()
+            .filter(|_| op.claim)
+            .map(|s| s.snapshot.as_str());
+        let outcome = match self.query(&op, expected_snapshot).await {
             Receipt::Observed(state) => state,
             Receipt::Absent if !op.progress.pending() => return Ok(()),
             Receipt::Absent if self.protects_panel(&site) => Progress::HostConflict,
             Receipt::Absent => {
                 self.record(name, id, Progress::Waiting)?;
-                let request = site_request(&op, owner, site, import_job);
+                let request = site_request(&op, owner, site, import_job, recovery.clone());
                 // Only the durable receipt can establish the terminal outcome. Socket errors,
                 // late writes and missing reply frames are all followed by the same query.
                 let _ = call_root(&self.root_socket, &request, DISPATCH_TIMEOUT).await;
-                match self.query(&op).await {
+                match self.query(&op, expected_snapshot).await {
                     Receipt::Absent => Progress::Waiting,
                     Receipt::Observed(state) => state,
                 }
@@ -108,12 +113,12 @@ impl SiteManager {
         })
     }
 
-    async fn query(&self, op: &Operation) -> Receipt {
+    async fn query(&self, op: &Operation, expected_snapshot: Option<&str>) -> Receipt {
         let req = RootRequest::QueryOperation {
             operation_id: op.id,
         };
         match call_root(&self.root_socket, &req, QUERY_TIMEOUT).await {
-            Ok(response) if response.ok => decode(&response, op.action),
+            Ok(response) if response.ok => decode(&response, op.action, expected_snapshot),
             Ok(response)
                 if response
                     .data
@@ -133,42 +138,56 @@ fn site_request(
     owner_id: Uuid,
     mut site: SiteConfig,
     import_job: Option<Uuid>,
+    recovery: Option<mpn_protocol::backup::RecoverySnapshot>,
 ) -> RootRequest {
     if op.action == Action::EnableHttps {
         site.ssl_mode = mpn_protocol::SslMode::LetsEncrypt;
     }
-    let command = match (op.action, import_job.filter(|_| op.claim)) {
-        (Action::Create | Action::Redeploy, Some(job_id)) => {
-            RootRequest::ImportLocalSite { site, job_id }
-        }
-        (Action::Create | Action::Redeploy | Action::EnableHttps, None) => {
-            RootRequest::DeploySite {
-                site,
-                dotenv_content: None,
-                dotenv_expected_sha256: None,
+    let command = if let Some(source) = recovery.filter(|_| op.claim) {
+        RootRequest::RecoverLocalSite { site, source }
+    } else {
+        match (op.action, import_job.filter(|_| op.claim)) {
+            (Action::Create | Action::Redeploy, Some(job_id)) => {
+                RootRequest::ImportLocalSite { site, job_id }
             }
-        }
-        (action, _) => RootRequest::ControlSiteService {
-            site,
-            action: match action {
-                Action::Start => ServiceAction::Start,
-                Action::Stop => ServiceAction::Stop,
-                Action::Restart => ServiceAction::Restart,
-                _ => unreachable!(),
+            (Action::Create | Action::Redeploy | Action::EnableHttps, None) => {
+                RootRequest::DeploySite {
+                    site,
+                    dotenv_content: None,
+                    dotenv_expected_sha256: None,
+                }
+            }
+            (action, _) => RootRequest::ControlSiteService {
+                site,
+                action: match action {
+                    Action::Start => ServiceAction::Start,
+                    Action::Stop => ServiceAction::Stop,
+                    Action::Restart => ServiceAction::Restart,
+                    _ => unreachable!(),
+                },
             },
-        },
+        }
     };
-    RootRequest::SiteOperation {
-        operation_id: op.id,
-        command: Box::new(RootRequest::LocalSiteCommand {
-            owner_id,
-            create: op.claim,
-            command: Box::new(command),
-        }),
+    let git = matches!(&command, RootRequest::DeploySite {site,..} if site.uses_git_source());
+    let command = Box::new(RootRequest::LocalSiteCommand {
+        owner_id,
+        create: op.claim,
+        command: Box::new(command),
+    });
+    if git {
+        RootRequest::StagedGitOperation {
+            operation_id: op.id,
+            command,
+        }
+    } else {
+        RootRequest::SiteOperation {
+            operation_id: op.id,
+            command,
+        }
     }
 }
 
-fn decode(response: &RootResponse, action: Action) -> Receipt {
+fn decode(response: &RootResponse, action: Action, expected_snapshot: Option<&str>) -> Receipt {
     let data = response.data.as_ref();
     let state = match data.and_then(|v| v["status"].as_str()) {
         Some("absent") => return Receipt::Absent,
@@ -180,6 +199,13 @@ fn decode(response: &RootResponse, action: Action) -> Receipt {
             if result["data"]["operation_uncertain"].as_bool() == Some(true) {
                 Progress::Interrupted
             } else {
+                if result["success"].as_bool() == Some(true)
+                    && expected_snapshot.is_some_and(|expected| {
+                        result["data"]["snapshot"].as_str() != Some(expected)
+                    })
+                {
+                    return Receipt::Observed(Progress::InvalidReceipt);
+                }
                 match (
                     result["success"].as_bool(),
                     result["data"]["site_health"].as_str(),

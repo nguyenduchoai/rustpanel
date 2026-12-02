@@ -15,6 +15,42 @@ pub struct BackupSnapshot {
     pub time: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoverySnapshot {
+    pub profile: String,
+    pub site: String,
+    pub owner: uuid::Uuid,
+    pub snapshot: String,
+}
+
+impl RecoverySnapshot {
+    pub fn valid(&self) -> bool {
+        valid_profile(&self.profile)
+            && crate::site::is_valid_site_name(&self.site)
+            && self.site.len() <= 27
+            && !self.owner.is_nil()
+            && valid_snapshot(&self.snapshot)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogEntry {
+    pub site: String,
+    pub owner: uuid::Uuid,
+    pub id: String,
+    pub time: String,
+    /// Older archives have no capability tag. The helper reads their metadata before claiming a target.
+    #[serde(default)]
+    pub full_site: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct RecoveryCheck {
+    pub full_site: bool,
+    pub target_available: bool,
+}
+
 /// Profiles are directory names provisioned by the VPS administrator.
 pub fn valid_profile(id: &str) -> bool {
     (1..=32).contains(&id.len())

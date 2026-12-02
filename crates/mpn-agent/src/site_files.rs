@@ -74,11 +74,11 @@ pub fn worker(args: &[String]) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let action = &args[0];
-    let mode = match args[3].as_str() {
-        "0644" => 0o644,
-        "0600" => 0o600,
-        "0755" => 0o755,
-        "0640" => 0o640,
+    let mode = match mpn_protocol::site_file_permissions(&args[2], &args[3]) {
+        Some("0644") => 0o644,
+        Some("0600") => 0o600,
+        Some("0755") => 0o755,
+        Some("0640") => 0o640,
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
     let mut dir = File::options()

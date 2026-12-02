@@ -1,10 +1,10 @@
 //! Keep the currently routed web container serving while its replacement starts. The root-owned
 //! Nginx vhost is the durable selection of a generation, including across helper restarts.
 mod docker;
-mod drain;
+pub(crate) mod drain;
 mod handoff;
-mod ports;
-mod readiness;
+pub(crate) mod ports;
+pub(crate) mod readiness;
 mod route;
 
 pub(crate) use handoff::recover;
@@ -68,7 +68,8 @@ pub(crate) fn wait_for_active(site: &SiteConfig, id: &str) -> Result<(), String>
     let [port] = ports.as_slice() else {
         return Err("Missing unambiguous loopback port on the active web service".into());
     };
-    readiness::readiness(site, *port)
+    let root = crate::release_source::backing_root(std::path::Path::new(&site.root_dir))?;
+    readiness::readiness(site, *port, &readiness::path(site, &root)?)
 }
 
 pub(crate) fn installed(site: &str) -> bool {
@@ -171,9 +172,10 @@ pub(crate) fn deploy(
     let token = generation.to_string();
     let mut source = PreparedSource::prepare(site, &token, preserve_git, dotenv)?;
     let prepared = (|| {
+        let health = readiness::path(site, std::path::Path::new(source.root()))?;
         let (candidate, port) =
             docker::start(site, slot, generation, source.root(), source.mounts())?;
-        readiness::readiness(site, port)?;
+        readiness::readiness(site, port, &health)?;
         let config =
             render_vhost(site, Some((port, source.root(), &token)), false).map_err(|e| e.to_string())?;
         let config = format!(
@@ -185,10 +187,10 @@ pub(crate) fn deploy(
             return Err("Nginx vhost changed while the web release was starting".into());
         }
         let workers = drain::workers()?;
-        handoff::begin(site, generation, previous.as_ref())?;
-        Ok::<_, String>((candidate, workers, config))
+        handoff::begin(site, generation, previous.as_ref(), &health)?;
+        Ok::<_, String>((candidate, workers, config, health))
     })();
-    let (candidate, workers, config) = match prepared {
+    let (candidate, workers, config, health) = match prepared {
         Ok(pair) => pair,
         Err(e) => {
             return match reject_candidate(&site.name, slot, generation) {
@@ -201,11 +203,12 @@ pub(crate) fn deploy(
         .map_err(|e| e.to_string())
         .and_then(|_| reload())
         .and_then(|_| {
-            crate::site_lifecycle::probe_generation(
+            crate::site_lifecycle::probe_path(
                 &site.hostnames,
                 site.ssl_mode != SslMode::None,
                 Some(&site.name),
                 Some(&token),
+                &health,
             )
         })
         .and_then(|_| source.commit());

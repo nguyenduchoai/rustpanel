@@ -13,6 +13,8 @@ struct Receipt {
     result: Option<RootResponse>,
     #[serde(default)]
     closed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    resumable_recovery: bool,
 }
 
 pub(crate) fn uncertain(message: impl Into<String>) -> RootResponse {
@@ -41,6 +43,10 @@ pub(crate) fn query(dir: &Path, id: Uuid, helper_busy: bool) -> RootResponse {
         })) => {
             json!({"status":"completed","result":{"success":r.ok,"message":r.message,"data":r.data}})
         }
+        Ok(Some(Receipt {
+            resumable_recovery: true,
+            ..
+        })) if !helper_busy => json!({"status":"absent","result":null}),
         Ok(Some(_)) => {
             json!({"status":if helper_busy { "in_progress" } else { "interrupted" }, "result":null})
         }
@@ -66,6 +72,7 @@ pub(crate) fn close(dir: &Path, id: Uuid) -> RootResponse {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let bytes = serde_json::to_vec(&Receipt {
             closed: true,
+            resumable_recovery: false,
             result: None,
             digest: String::new(),
         })
@@ -90,11 +97,20 @@ pub(crate) fn apply(
         Err(e) => return RootResponse::err(e.to_string()),
     };
     let path = dir.join(id.to_string());
+    // Only fresh-site restores have their own durable ownership/ready markers and can
+    // re-enter after process death without replaying a published database import.
+    let resumable = matches!(cmd, RootRequest::LocalSiteCommand {create:true,command,..}
+        if matches!(command.as_ref(),RootRequest::RecoverLocalSite{..}));
     match read(&path) {
         Ok(Some(receipt)) if receipt.closed => return uncertain("Operation explicitly closed"),
         Ok(Some(receipt)) if receipt.digest != digest => {
             return RootResponse::err("Operation ID reused with different content")
         }
+        Ok(Some(Receipt {
+            resumable_recovery: true,
+            result: None,
+            ..
+        })) if resumable => (),
         Ok(Some(receipt)) => {
             return receipt
                 .result
@@ -109,6 +125,7 @@ pub(crate) fn apply(
             digest: digest.clone(),
             result,
             closed: false,
+            resumable_recovery: resumable,
         })
         .map_err(|e| e.to_string())?;
         crate::atomic_file::replace(&path, &bytes, 0o600).map_err(|e| e.to_string())

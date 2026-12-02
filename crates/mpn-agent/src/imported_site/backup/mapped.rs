@@ -26,6 +26,8 @@ struct Source {
     owner: Uuid,
     webroot: PathBuf,
     postgres: Postgres,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery: Option<crate::imported_site::recovery::Web>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -47,6 +49,9 @@ fn name(s: &str) -> bool {
 
 impl Source {
     fn validate(&self, owner: Uuid) -> Result<(), String> {
+        if let Some(web) = &self.recovery {
+            web.validate()?;
+        }
         let path = &self.webroot;
         let db = &self.postgres;
         if owner.is_nil()
@@ -83,7 +88,7 @@ fn mapping(site: &str, owner: Uuid) -> Result<Option<Source>, String> {
         || meta.uid() != 0
         || meta.mode() & 0o077 != 0
         || meta.nlink() != 1
-        || meta.len() > 8192
+        || meta.len() > super::SOURCE_MAPPING_LIMIT as u64
     {
         return Err(INVALID.into());
     }
@@ -105,8 +110,33 @@ pub(super) fn stage_if_configured(
     let db = &source.postgres;
     let container = postgres::identify(db)?;
     let mut space = Space::new(destination).map_err(|e| e.to_string())?;
+    let inspect = || {
+        source
+            .recovery
+            .as_ref()
+            .map(|web| crate::imported_site::recovery::inspect_web(web, &source.webroot))
+            .transpose()
+    };
+    let initial = inspect()?;
+    let webroot = initial
+        .as_ref()
+        .map_or(&source.webroot, |selected| &selected.root);
+    let role_proof = if let (Some(web), Some(selected)) = (&source.recovery, &initial) {
+        Some(crate::imported_site::recovery::capture(
+            web,
+            selected,
+            &container,
+            &db.volume,
+            &db.database,
+            &db.user,
+            destination,
+            &mut space,
+        )?)
+    } else {
+        None
+    };
     let before = visit(
-        &mut checked_source(&source.webroot)?,
+        &mut checked_source(webroot)?,
         Some(&destination.join("web")),
         &mut space,
     )
@@ -117,9 +147,12 @@ pub(super) fn stage_if_configured(
         &destination.join("database.dump"),
         &mut space,
     )?;
-    let after = visit(&mut checked_source(&source.webroot)?, None, &mut space)
+    if let Some(proof) = role_proof {
+        proof.recheck(&container, &db.database, &db.user)?;
+    }
+    let after = visit(&mut checked_source(webroot)?, None, &mut space)
         .map_err(|e| format!("Không kiểm tra lại được thư mục ứng dụng: {e}"))?;
-    if before != after || postgres::identify(db)? != container {
+    if before != after || postgres::identify(db)? != container || inspect()? != initial {
         return Err("Thư mục ứng dụng hoặc container PostgreSQL đã đổi trong khi sao lưu.".into());
     }
     let metadata = serde_json::json!({"format":1,"kind":"compose-postgresql","site":site,"owner":owner,
@@ -141,6 +174,7 @@ mod tests {
         let mut src = Source {
             owner,
             webroot: "/srv/shop/app".into(),
+            recovery: None,
             postgres: Postgres {
                 project: "shop".into(),
                 service: "db".into(),

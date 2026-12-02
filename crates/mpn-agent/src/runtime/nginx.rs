@@ -9,6 +9,15 @@ pub(crate) fn render_vhost(
     web: Option<(u16, &str, &str)>,
     imported_wordpress: bool,
 ) -> Result<String, ValidationError> {
+    render_release_vhost(site, web.map(|(port, root, _)| (port, root)), web.map(|(_, _, generation)| generation), imported_wordpress)
+}
+
+pub(crate) fn render_release_vhost(
+    site: &SiteConfig,
+    web: Option<(u16, &str)>,
+    generation: Option<&str>,
+    imported_wordpress: bool,
+) -> Result<String, ValidationError> {
     site.validate()?;
 
     if let Some(custom) = &site.custom_vhost {
@@ -18,8 +27,8 @@ pub(crate) fn render_vhost(
     }
 
     let route_marker = crate::site_lifecycle::site_marker(&site.name);
-    let generation_header = web.map_or_else(String::new, |(_, _, token)| {
-        format!("    add_header X-MPN-Generation {token} always;\n    proxy_hide_header X-MPN-Generation;\n")
+    let generation_header = generation.map_or_else(String::new, |token| {
+        format!("    add_header X-MPN-Generation {token} always;\n    proxy_hide_header X-MPN-Generation;\n    fastcgi_hide_header X-MPN-Generation;\n")
     });
     let server_names = site.hostnames.join(" ");
     let wordpress = super::wordpress::locations(&site.runtime, imported_wordpress);
@@ -123,7 +132,7 @@ pub(crate) fn render_vhost(
              \x20       proxy_set_header Upgrade $http_upgrade;\n\
              \x20       proxy_set_header Connection \"upgrade\";\n\
              \x20   }}",
-            internal_port = web.map_or(*internal_port, |(port, _, _)| port)
+            internal_port = web.map_or(*internal_port, |(port, _)| port)
         ),
         RuntimeConfig::Proxy {
             upstream_url,
@@ -173,7 +182,7 @@ pub(crate) fn render_vhost(
          \x20   }}\n\
          }}\n",
         name = site.name,
-        root_dir = web.map_or(site.root_dir.as_str(), |(_, root, _)| root)
+        root_dir = web.map_or(site.root_dir.as_str(), |(_, root)| root)
     ));
 
     Ok(blocks.join("\n\n"))

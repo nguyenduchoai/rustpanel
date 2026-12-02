@@ -10,7 +10,7 @@ use std::path::Path;
 const MAX_ENTRIES: usize = 1_000_000;
 const RESERVE: u64 = 128 * 1024 * 1024;
 
-pub(super) struct Space {
+pub(in crate::imported_site) struct Space {
     volume: File,
     unchecked: u64,
 }
@@ -91,7 +91,7 @@ fn identity(m: &Metadata) -> ([u64; 10], i64) {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Inventory {
+pub(in crate::imported_site) struct Inventory {
     pub digest: [u8; 32],
     pub files: u64,
     pub bytes: u64,
@@ -169,7 +169,7 @@ impl Visit<'_> {
     }
 }
 
-pub(super) fn visit(
+pub(in crate::imported_site) fn visit(
     web: &mut File,
     target: Option<&Path>,
     space: &mut Space,

@@ -12,7 +12,7 @@ mod layout;
 mod shared_files;
 pub(crate) use layout::{backing_root, purge, recover_published};
 use layout::{initialize, is_generation, make_workspace, store};
-pub(crate) use shared_files::file_location;
+pub(crate) use shared_files::{file_location, release_file_location};
 const WORKER: &str = include_str!("release_source/checkout.py");
 
 fn err(e: std::io::Error) -> String {
@@ -46,13 +46,24 @@ pub(crate) struct PreparedSource {
     owner: String,
     base: PathBuf,
     expected_env: String,
+    repo: Option<String>,
+    native: bool,
 }
 
 impl PreparedSource {
     pub(crate) fn prepare(
         site: &SiteConfig,
         generation: &str,
-        preserve: bool,
+        _preserve: bool,
+        dotenv: Option<(&str, Option<&str>)>,
+    ) -> Result<Self, String> {
+        Self::stage(site, generation, false, dotenv)
+    }
+
+    pub(crate) fn stage(
+        site: &SiteConfig,
+        generation: &str,
+        native: bool,
         dotenv: Option<(&str, Option<&str>)>,
     ) -> Result<Self, String> {
         if !is_generation(generation) {
@@ -87,7 +98,7 @@ impl PreparedSource {
                     path,
                     site.codebase.git_repo_url.as_deref().unwrap_or(""),
                     &site.codebase.git_branch,
-                    if preserve { "preserve" } else { "replace" },
+                    if native { "native" } else { "preserve" },
                 ],
             )?;
             if let Some(bytes) = dotenv
@@ -110,6 +121,8 @@ impl PreparedSource {
                 base: base.clone(),
                 owner: site.system_user.clone(),
                 expected_env: env_hash.unwrap_or_else(|| "absent".into()),
+                repo: site.codebase.git_repo_url.clone(),
+                native,
                 mounts: vec![
                     format!("{0}:{0}", original.display()),
                     format!("{0}:{0}", shared.display()),
@@ -130,7 +143,19 @@ impl PreparedSource {
         &self.mounts
     }
 
-    pub(crate) fn commit(&mut self) -> Result<(), String> {
+    pub(crate) fn previous_generation(&self) -> Option<&str> {
+        self.base.file_name()?.to_str().filter(|name| is_generation(name))
+    }
+
+    pub(crate) fn attach_native(&self) -> Result<(), String> {
+        worker(&self.owner, &self.base, &["native-attach", self.root()])
+    }
+
+    pub(crate) fn check_base(&self) -> Result<(), String> {
+        if let Some(url) = self.repo.as_deref().filter(|s| !s.is_empty()) {
+            worker(&self.owner, &self.base, &["verify-base", self.root(), url])?;
+        }
+
         if backing_root(&self.site_root)? != self.base {
             return Err("Active checkout changed while the release was starting".into());
         }
@@ -139,6 +164,14 @@ impl PreparedSource {
         let digest = current.as_deref().map(site_files::digest);
         if self.expected_env != digest.as_deref().unwrap_or("absent") {
             return Err("The live .env changed while the release was starting".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn commit(&mut self) -> Result<(), String> {
+        self.check_base()?;
+        if self.native {
+            worker(&self.owner, &self.base, &["native-refresh", self.root()])?;
         }
         layout::publish(&self.site_root, Path::new(&self.checkout))
     }
@@ -177,6 +210,21 @@ pub(crate) fn retire(site: &str, generation: &str) -> Result<(), String> {
             Ok(())
         }
         result => result.map_err(err),
+    }
+}
+
+pub(crate) fn retire_native(site: &SiteConfig, generation: &str) -> Result<bool, String> {
+    if !is_generation(generation) { return Err("Invalid retired checkout identity".into()); }
+    let root = Path::new(&site.root_dir);
+    let active = backing_root(root)?;
+    let old = store(root)?.join(generation);
+    if old == active { return Err("Refusing to retire active native checkout".into()); }
+    if !old.try_exists().map_err(err)? { return Ok(true); }
+    worker(&site.system_user, &old, &["retire-native", active.to_str().ok_or("Invalid site root")?])?;
+    match fs::remove_dir(&old) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(false),
+        Err(e) => Err(err(e))
     }
 }
 

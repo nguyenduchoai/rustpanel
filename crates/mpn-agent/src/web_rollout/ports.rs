@@ -77,7 +77,11 @@ fn local_claims(dir: &Path, ports: &mut HashSet<u16>) -> io::Result<()> {
 }
 
 fn slot_manifests(dir: &Path, ports: &mut HashSet<u16>) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    for entry in entries {
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
             continue;
@@ -100,7 +104,7 @@ fn slot_manifests(dir: &Path, ports: &mut HashSet<u16>) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn reserve() -> Result<(TcpListener, u16), String> {
+pub(crate) fn reserve() -> Result<(TcpListener, u16), String> {
     let output = Command::new("nginx")
         .arg("-T")
         .output()

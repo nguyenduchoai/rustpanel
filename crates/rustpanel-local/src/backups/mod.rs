@@ -1,5 +1,6 @@
 //! Backup browser API. Only the root helper opens repositories or touches site files.
 mod http;
+mod recovery;
 mod state;
 mod store;
 mod worker;

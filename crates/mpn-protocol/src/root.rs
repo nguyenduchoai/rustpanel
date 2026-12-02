@@ -16,6 +16,9 @@ pub const ROOT_SOCKET_MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 pub enum RootRequest {
     Ping,
     BackupTargets,
+    RecoveryCatalog { profile: String },
+    ValidateRecoverySource {source:crate::backup::RecoverySnapshot,target:String},
+    RecoverLocalSite { site: SiteConfig, source: crate::backup::RecoverySnapshot },
     QueryBackupJob {
         operation_id: uuid::Uuid,
     },
@@ -39,6 +42,16 @@ pub enum RootRequest {
     LocalSiteCommand {
         owner_id: uuid::Uuid,
         create: bool,
+        command: Box<RootRequest>,
+    },
+    /// Legacy root helpers must reject Git deploys before updating the serving checkout.
+    StagedGitOperation {
+        operation_id: uuid::Uuid,
+        command: Box<RootRequest>,
+    },
+    /// Older helpers reject this envelope before touching the service unit.
+    PrivateEnvironmentOperation {
+        operation_id: uuid::Uuid,
         command: Box<RootRequest>,
     },
     CloseOperation {

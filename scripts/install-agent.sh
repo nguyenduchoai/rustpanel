@@ -167,7 +167,7 @@ NOLOGIN="$(command -v nologin || echo /usr/sbin/nologin)"
 getent group mpn >/dev/null 2>&1 || groupadd -r mpn
 id -u mpn-agent >/dev/null 2>&1 || useradd -r -g mpn -M -d /var/lib/mpn/agent -s "$NOLOGIN" mpn-agent
 install -d -m 0750 -o root -g mpn /etc/mpn
-install -d -m 0700 -o root -g root /etc/mpn/compose /etc/mpn/firewall /etc/mpn/certs /etc/mpn/custom-vhosts /etc/mpn/site-identities
+install -d -m 0700 -o root -g root /etc/mpn/service-env /etc/mpn/compose /etc/mpn/firewall /etc/mpn/certs /etc/mpn/custom-vhosts /etc/mpn/site-identities
 install -d -m 0750 -o root -g mpn /var/lib/mpn
 install -d -m 0700 -o mpn-agent -g mpn /var/lib/mpn/agent
 install -d -m 0700 -o root -g root /var/lib/mpn/quarantine

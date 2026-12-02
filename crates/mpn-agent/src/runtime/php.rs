@@ -13,6 +13,9 @@ pub fn render_php_fpm_pool(site: &SiteConfig) -> Result<Option<String>, Validati
     };
 
     let children = (*max_children).clamp(2, 128);
+    let allowed = if let Some(bank) = std::path::Path::new(&site.root_dir).parent().filter(|p| p.file_name().is_some_and(|n| n == ".rustpanel-releases")) {
+        format!("{}:{}/original:{}/shared", site.root_dir, bank.display(), bank.display())
+    } else { site.root_dir.clone() };
     let mut lines = vec![
         "[global]".into(),
         format!("pid = /run/php/mpn-{}.pid", site.name),
@@ -31,7 +34,7 @@ pub fn render_php_fpm_pool(site: &SiteConfig) -> Result<Option<String>, Validati
         format!("chdir = {}", site.root_dir),
         format!(
             "php_admin_value[open_basedir] = {}:/tmp:/usr/share/php",
-            site.root_dir
+            allowed
         ),
         format!(
             "php_admin_value[upload_tmp_dir] = /home/{}/tmp",

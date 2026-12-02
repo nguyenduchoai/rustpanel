@@ -35,6 +35,11 @@ pub(super) fn dispatch(req: &RootRequest, exec_lock: &Mutex<()>) -> RootResponse
     }
     match req {
         RootRequest::BackupTargets => response(repository::profiles()),
+        RootRequest::RecoveryCatalog { profile } => response(repository::catalog(profile)),
+        RootRequest::ValidateRecoverySource { source,target } => response(repository::verify_source(source).and_then(|full_site|{
+            let target_available=crate::imported_site::recovery::target_available(target,source)?;
+            Ok(mpn_protocol::backup::RecoveryCheck{full_site,target_available})
+        })),
         RootRequest::QueryBackupJob { operation_id } => {
             jobs::query(Path::new(RECEIPTS), *operation_id)
         }
@@ -191,4 +196,12 @@ fn run(
             Ok(json!({ "snapshot": snapshot, "restore_path": destination }))
         }
     }
+}
+
+/// A replacement host has no registration for the source. The caller must hold the new
+/// destination claim; exact snapshot identity and the encrypted inventory bind source data.
+pub(crate) fn restore_recovery(source: &mpn_protocol::backup::RecoverySnapshot, dir: &Path) -> Result<(), String> {
+    if !source.valid() { return Err("Định danh bản sao khôi phục không hợp lệ.".into()); }
+    repository::restore(&source.profile, &source.site, source.owner, &source.snapshot, dir)?;
+    integrity::verify(dir, &source.site, source.owner)
 }

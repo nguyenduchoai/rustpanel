@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 /// PID plus Linux start ticks distinguishes a retiring worker from a process that reused its PID.
 #[derive(Deserialize, Serialize)]
-pub(super) struct Worker {
+pub(crate) struct Worker {
     pid: u32,
     start: u64,
 }
@@ -31,7 +31,7 @@ fn children(master: u32) -> io::Result<Vec<u32>> {
         .collect()
 }
 
-pub(super) fn workers() -> Result<Vec<Worker>, String> {
+pub(crate) fn workers() -> Result<Vec<Worker>, String> {
     let raw = fs::read_to_string("/run/nginx.pid")
         .map_err(|e| format!("Cannot locate Nginx master: {e}"))?;
     let master = raw.trim().parse::<u32>().map_err(|e| e.to_string())?;
@@ -55,7 +55,7 @@ pub(super) fn workers() -> Result<Vec<Worker>, String> {
     Ok(workers)
 }
 
-fn all_gone(workers: &[Worker]) -> io::Result<bool> {
+pub(crate) fn all_gone(workers: &[Worker]) -> io::Result<bool> {
     for worker in workers {
         match start_ticks(worker.pid) {
             Ok(start) if start == worker.start => return Ok(false),
@@ -66,7 +66,7 @@ fn all_gone(workers: &[Worker]) -> io::Result<bool> {
     Ok(true)
 }
 
-fn wait(workers: &[Worker], duration: Duration) -> Result<bool, String> {
+pub(crate) fn wait(workers: &[Worker], duration: Duration) -> Result<bool, String> {
     let start = Instant::now();
     loop {
         if all_gone(workers).map_err(|e| e.to_string())? {

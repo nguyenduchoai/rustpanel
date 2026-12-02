@@ -61,7 +61,19 @@ pub(crate) fn probe_generation(
     site: Option<&str>,
     generation: Option<&str>,
 ) -> Result<String, String> {
-    let (scheme, port) = if tls { ("https", 443) } else { ("http", 80) };
+    probe_path(hosts, tls, site, generation, "/")
+}
+
+pub(crate) fn probe_path(
+    hosts: &[String], tls: bool, site: Option<&str>, generation: Option<&str>, path: &str,
+) -> Result<String, String> {
+    probe_on_port(hosts, tls, site, generation, path, if tls {443} else {80})
+}
+
+pub(crate) fn probe_on_port(
+    hosts: &[String], tls: bool, site: Option<&str>, generation: Option<&str>, path: &str, port: u16,
+) -> Result<String,String> {
+    let scheme = if tls {"https"} else {"http"};
     for host in hosts {
         let mut last = String::new();
         for i in 0..5 {
@@ -81,7 +93,7 @@ pub(crate) fn probe_generation(
                     "-",
                     "--write-out",
                     "\n%{http_code}",
-                    &format!("{scheme}://{host}/"),
+                    &format!("{scheme}://{host}:{port}{path}"),
                 ])
                 .output()
                 .map_err(|e| e.to_string())?;
@@ -98,12 +110,12 @@ pub(crate) fn probe_generation(
                 .as_deref()
                 .is_none_or(|v| has_header("X-MPN-Route", v))
                 && generation.is_none_or(|v| has_header("X-MPN-Generation", v));
-            if routed && out.status.success() && matches!(code.parse::<u16>(), Ok(200..=399)) {
+            if routed && out.status.success() && crate::web_rollout::readiness::success(path, code) {
                 last.clear();
                 break;
             }
             last = format!(
-                "{scheme}://{host}/ returned {code}, expected route matched={routed}: {}",
+                "{scheme}://{host}{path} returned {code}, expected route matched={routed}: {}",
                 String::from_utf8_lossy(&out.stderr)
             );
             if i < 4 {

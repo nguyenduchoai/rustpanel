@@ -9,7 +9,7 @@ use std::{
     process::Command,
 };
 
-const REGISTRY: &str = "/etc/mpn/site-identities";
+pub(crate) const REGISTRY: &str = "/etc/mpn/site-identities";
 
 #[derive(Serialize, Deserialize)]
 struct Binding {

@@ -14,7 +14,7 @@ pub use docker::{
     validate_user_compose_security, DockerContainerInfo, DockerEngineStatus, DockerImageInfo,
     DockerOp, IsolationEngine,
 };
-pub use fm::is_safe_site_relative_file_path;
+pub use fm::{is_safe_site_relative_file_path, is_site_credential_file, site_file_permissions};
 pub use migration::ImportManifest;
 pub use plan::{ExecutionPlan, PlanStep};
 pub use root::{RootRequest, RootResponse, ROOT_SOCKET_MAX_REQUEST_BYTES};

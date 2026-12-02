@@ -12,6 +12,7 @@
   <script src="/panel/assets/settings.js" defer></script>
   <script src="/panel/assets/migrations.js" defer></script>
   <script src="/panel/assets/backups.js" defer></script>
+  <script src="/panel/assets/recovery.js" defer></script>
 </head>
 <body>
   <noscript>Hãy bật JavaScript để đăng nhập và quản trị VPS bằng RustPanel.</noscript>
@@ -102,6 +103,22 @@
         <p class="hint">RustPanel khôi phục vào thư mục mới trên VPS. Đường dẫn xuất hiện trong lịch sử khi hoàn tất.</p>
         <button type="submit" class="button secondary">Khôi phục ra thư mục riêng</button>
       </form>
+      <details class="field-group" id="recovery-section">
+        <summary>Khôi phục cả website sang VPS này</summary>
+        <p class="hint">Chọn kho ở trên rồi đọc các bản sao. RustPanel tạo site, container và volume mới. Giữ lưu lượng trên máy cũ đến khi đã đối chiếu dữ liệu.</p>
+        <button class="button secondary" id="recovery-read" type="button">Đọc các site trong kho</button>
+        <form class="form-stack" id="recovery-form" hidden>
+          <label>Bản sao nguồn<select id="recovery-source" required></select></label>
+          <div class="form-grid">
+            <label>Tên site mới<input id="recovery-target" pattern="[a-z][a-z0-9\-]{0,26}" maxlength="27" required></label>
+            <label>Tên miền đích<input id="recovery-host" maxlength="253" placeholder="shop.example.com" required></label>
+          </div>
+          <label>Cổng web nội bộ<input type="number" id="recovery-port" min="1024" max="65535" required></label>
+          <label class="check"><input type="checkbox" id="recovery-https">Cấp HTTPS cho tên miền đã trỏ về VPS đích</label>
+          <div><button class="button primary" type="submit">Khôi phục thành site mới</button></div>
+        </form>
+        <p id="recovery-status" class="notice" role="status" hidden></p>
+      </details>
       <form id="backup-schedule-form" class="field-group form-stack">
         <label>Giờ sao lưu hằng ngày (UTC)<input id="backup-hour" type="number" inputmode="numeric" min="0" max="23" step="1" value="20" required></label>
         <div><button type="submit" id="backup-save-schedule" class="button secondary" disabled>Lưu lịch</button></div>

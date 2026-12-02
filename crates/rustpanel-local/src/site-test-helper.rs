@@ -84,10 +84,7 @@ impl Helper {
                                 ),
                                 ..RootResponse::ok("receipt")
                             },
-                            RootRequest::SiteOperation {
-                                operation_id,
-                                command,
-                            } => {
+                            RootRequest::SiteOperation { operation_id,command } | RootRequest::StagedGitOperation { operation_id,command } => {
                                 let RootRequest::LocalSiteCommand {
                                     owner_id,
                                     create,

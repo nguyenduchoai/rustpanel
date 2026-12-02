@@ -3,7 +3,6 @@ use mpn_agent::root_client::{call_root, default_root_socket, root_helper_availab
 use mpn_agent::tls_pin::{build_client_config, check_cloud_ws_url, parse_pin};
 use mpn_agent::{build_site_plan, collect_local_telemetry};
 use mpn_protocol::{AgentToCloudMessage, CloudToAgentMessage, DockerEngineStatus, RootRequest};
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -86,6 +85,9 @@ async fn main() {
 }
 
 async fn run_daemon() {
+    if let Err(reason) = mpn_agent::plan_preview::protect_existing(Path::new(&agent_config_root())) {
+        warn!("Could not protect the generated preview directory: {reason}");
+    }
     let cloud_ws = std::env::var("MPN_CLOUD_WS")
         .unwrap_or_else(|_| "ws://127.0.0.1:3880/api/tunnel/ws".to_string());
     let node_id = std::env::var("MPN_NODE_ID").unwrap_or_default();
@@ -168,6 +170,8 @@ async fn run_reverse_tunnel_loop(
                     enroll_token: token.to_string(),
                     agent_version: env!("CARGO_PKG_VERSION").to_string(),
                     site_operations_v1: true,
+                    private_service_environment_v1: true,
+                    staged_git_releases_v1: true,
                     telemetry: telemetry_with_docker(root_sock, &mut docker_cache).await,
                 };
                 if let Ok(json) = serde_json::to_string(&reg_msg) {
@@ -309,33 +313,6 @@ async fn telemetry_with_docker(
     t
 }
 
-fn persist_configs_to_disk(plan: &mpn_protocol::ExecutionPlan) {
-    let config_root = agent_config_root();
-    let nginx_dir = format!("{}/nginx", config_root);
-    let systemd_dir = format!("{}/systemd", config_root);
-    let php_dir = format!("{}/php-fpm", config_root);
-    let _ = fs::create_dir_all(&nginx_dir);
-    let _ = fs::create_dir_all(&systemd_dir);
-    let _ = fs::create_dir_all(&php_dir);
-
-    let _ = fs::write(
-        Path::new(&nginx_dir).join(format!("{}.conf", plan.site_name)),
-        &plan.generated_nginx_vhost,
-    );
-    if let Some(unit) = &plan.generated_systemd_unit {
-        let _ = fs::write(
-            Path::new(&systemd_dir).join(format!("mpn-app-{}.service", plan.site_name)),
-            unit,
-        );
-    }
-    if let Some(pool) = &plan.generated_php_fpm_pool {
-        let _ = fs::write(
-            Path::new(&php_dir).join(format!("{}.conf", plan.site_name)),
-            pool,
-        );
-    }
-}
-
 fn response(
     request_id: uuid::Uuid,
     node_id: &str,
@@ -391,17 +368,18 @@ async fn site_request(
             None,
         );
     }
-    root_response(
-        node,
-        id,
-        socket,
-        RootRequest::SiteOperation {
-            operation_id: id,
-            command: Box::new(command),
-        },
-        seconds,
-    )
-    .await
+    let git = matches!(&command, RootRequest::DeploySite { site, .. } if site.uses_git_source());
+    let private_env = matches!(&command, RootRequest::DeploySite { site, .. }
+        if site.requires_private_service_environment());
+    let command = Box::new(command);
+    let operation = if git {
+        RootRequest::StagedGitOperation { operation_id: id, command }
+    } else if private_env {
+        RootRequest::PrivateEnvironmentOperation { operation_id: id, command }
+    } else {
+        RootRequest::SiteOperation { operation_id: id, command }
+    };
+    root_response(node, id, socket, operation, seconds).await
 }
 
 async fn handle_cloud_command(
@@ -447,7 +425,9 @@ async fn handle_cloud_command(
             if !apply_immediately {
                 return Some(match build_site_plan(&site) {
                     Ok(plan) => {
-                        persist_configs_to_disk(&plan);
+                        if let Err(reason) = mpn_agent::plan_preview::persist(Path::new(&agent_config_root()), &plan) {
+                            return Some(response(request_id, node_id, false, format!("Could not save generated preview: {reason}"), None, None));
+                        }
                         response(
                             request_id,
                             node_id,

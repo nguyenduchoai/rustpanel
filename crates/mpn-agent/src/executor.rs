@@ -18,6 +18,14 @@ use std::process::Command;
 
 #[path = "executor/python-venv.rs"]
 mod python_venv;
+#[path = "executor/staged-deploy.rs"]
+mod staged_deploy;
+#[path = "executor/staged-journal.rs"]
+pub(crate) mod staged_journal;
+#[path = "executor/candidate-probe.rs"]
+mod candidate_probe;
+#[path = "executor/native-handoff.rs"]
+mod native_handoff;
 
 pub fn build_site_plan(site: &SiteConfig) -> Result<ExecutionPlan, ValidationError> {
     build_site_plan_with_import(site, false)
@@ -130,7 +138,7 @@ pub(crate) fn build_site_plan_with_import(site: &SiteConfig, wordpress: bool) ->
                 steps.push(PlanStep::WriteConfigFile {
                     path: compose_path.clone(),
                     content: compose_yaml.clone(),
-                    mode: "0644".to_string(),
+                    mode: "0600".to_string(),
                     description: format!("Tạo Docker Compose Bind-Mount cho {}", site.name),
                 });
                 steps.push(PlanStep::DeployDockerComposeStack {
@@ -365,6 +373,12 @@ pub(crate) fn build_site_plan_with_import(site: &SiteConfig, wordpress: bool) ->
 
     if let Some(unit_content) = &systemd_unit {
         let unit_name = systemd_unit_name(site);
+        if let Some(environment) = crate::runtime::systemd::render_service_environment(&site.runtime) {
+            steps.push(PlanStep::WriteServiceEnvironment {
+                path: crate::runtime::systemd::service_environment_path(&site.name),
+                content: Some(mpn_protocol::plan::ServiceEnvironment(environment)),
+            });
+        }
         steps.push(PlanStep::WriteConfigFile {
             path: format!("/etc/systemd/system/{}", unit_name),
             content: unit_content.clone(),
@@ -442,18 +456,35 @@ impl TransactionalFileSnapshot {
     }
 
     pub fn write_atomic(&mut self, path: &str, content: &[u8]) -> std::io::Result<()> {
+        self.write_with_mode(path, content, 0o644)
+    }
+
+    pub(crate) fn write_with_mode(&mut self, path: &str, content: &[u8], mode: u32) -> std::io::Result<()> {
         if !self.backups.contains_key(path) {
             let existing = if Path::new(path).exists() {
-                Some(read_config_backup(path)?)
+                let (bytes, previous_mode) = read_config_backup(path)?;
+                // A rollback must not reopen an old manifest or a legacy unit containing
+                // inline runtime variables to other Linux accounts.
+                let legacy_env = path.ends_with(".service")
+                    && bytes.split(|b| *b == b'\n').any(|line| line.starts_with(b"Environment=\""));
+                let restore_mode = if mode == 0o600 || legacy_env {
+                    previous_mode & 0o600
+                } else {
+                    previous_mode
+                };
+                Some((bytes, restore_mode))
             } else {
                 None
             };
             self.backups.insert(path.to_string(), existing);
         }
         if let Some(parent) = Path::new(path).parent() {
-            fs::create_dir_all(parent)?;
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().recursive(true)
+                .mode(if mode == 0o600 { 0o700 } else { 0o755 })
+                .create(parent)?;
         }
-        crate::atomic_file::replace(Path::new(path), content, 0o644)
+        crate::atomic_file::replace(Path::new(path), content, mode)
     }
 
     /// Xoá file nhưng vẫn giữ bản sao để rollback nếu bước sau lỗi.
@@ -520,10 +551,30 @@ pub fn execute_plan_transactional(
     execute_site_plan(plan, None, false)
 }
 
+pub(crate) fn execute_managed_site(
+    site: &SiteConfig, plan: &ExecutionPlan, wordpress: bool,
+    dotenv: Option<(&SiteConfig, &str, Option<&str>)>,
+) -> Result<Vec<String>, String> {
+    let git = plan.steps.iter().any(|s| matches!(s, PlanStep::SyncGitCodebase { .. }));
+    if git && !matches!(plan.steps.last(), Some(PlanStep::RolloutComposeWeb { .. })) {
+        return staged_deploy::deploy(site, wordpress, dotenv.map(|(_, value, expected)| (value, expected)));
+    }
+    execute_site_plan(plan, dotenv, true)
+}
+
 pub(crate) fn execute_site_plan(
     plan: &ExecutionPlan,
     dotenv: Option<(&SiteConfig, &str, Option<&str>)>,
     preserve_git_worktree: bool,
+) -> Result<Vec<String>, String> {
+    execute_site_steps(plan, dotenv, preserve_git_worktree, None)
+}
+
+fn execute_site_steps(
+    plan: &ExecutionPlan,
+    dotenv: Option<(&SiteConfig, &str, Option<&str>)>,
+    preserve_git_worktree: bool,
+    staged: Option<(&mut crate::release_source::PreparedSource, &str, Option<u16>)>,
 ) -> Result<Vec<String>, String> {
     let mut logs = Vec::new();
     let mut snapshot = TransactionalFileSnapshot::new();
@@ -536,6 +587,7 @@ pub(crate) fn execute_site_plan(
     };
     let rolling_env = dotenv.map(|(_, text, expected)| (text, expected));
     let dotenv = dotenv.filter(|_| !rolling);
+    let mut staged = staged;
     let mut previous_env = None;
     let mut env_written = false;
     if let Some((site, _, expected)) = dotenv {
@@ -579,6 +631,29 @@ pub(crate) fn execute_site_plan(
                 units.push((unit_name, enabled, active));
             }
             match step {
+                PlanStep::VerifySiteHealth { hostnames, tls, expected_site } if staged.is_some() => {
+                    let (source, path, _) = staged.as_mut().unwrap();
+                    let generation = expected_site.as_ref().and_then(|_| Path::new(source.root()).file_name()?.to_str());
+                    let message = crate::site_lifecycle::probe_path(hostnames, *tls, expected_site.as_deref(), generation, path)?;
+                    source.commit()?;
+                    Ok(message)
+                }
+                PlanStep::WriteConfigFile { path, content, .. } if staged.is_some() && path == &format!("/etc/nginx/conf.d/{}.conf", plan.site_name) => {
+                    if let Some(PlanStep::VerifySiteHealth { hostnames, tls, expected_site: Some(site) }) = plan.steps.last() {
+                        let (source, health, _) = staged.as_ref().unwrap();
+                        let generation = Path::new(source.root()).file_name().and_then(|s| s.to_str()).ok_or("Invalid generation")?;
+                        candidate_probe::verify_vhost(hostnames, *tls, site, generation, health, content)?;
+                    }
+                    execute_step(step, &mut snapshot, preserve_git_worktree)
+                }
+                PlanStep::EnableSystemdUnit { .. } if staged.as_ref().is_some_and(|(_, _, port)| port.is_some()) => {
+                    let message = execute_step(step, &mut snapshot, preserve_git_worktree)?;
+                    let (_, path, port) = staged.as_ref().unwrap();
+                    if let Some(PlanStep::VerifySiteHealth { hostnames, tls, .. }) = plan.steps.last() {
+                        crate::web_rollout::readiness::wait_for_hosts(hostnames, *tls, port.unwrap(), path)?;
+                    }
+                    Ok(message)
+                }
                 PlanStep::RolloutComposeWeb { site } => {
                     crate::web_rollout::deploy(site, preserve_git_worktree, rolling_env)
                 }
@@ -589,6 +664,8 @@ pub(crate) fn execute_site_plan(
         match step_res {
             Ok(msg) => logs.push(msg),
             Err(err) => {
+                // The staged journal restores routing before restarting a displaced backend.
+                if staged.is_some() {return Err(err);}
                 let env_rollback = if let Some((site, text, _)) = dotenv.filter(|_| env_written) {
                     let written = crate::site_files::digest(text.as_bytes());
                     match previous_env.as_ref() {
@@ -677,7 +754,7 @@ pub(crate) fn execute_site_plan(
 fn execute_step(
     step: &PlanStep,
     snapshot: &mut TransactionalFileSnapshot,
-    preserve_git_worktree: bool,
+    _preserve_git_worktree: bool,
 ) -> Result<String, String> {
     match step {
         PlanStep::EnsureSystemUser { username, home_dir } => {
@@ -704,44 +781,7 @@ fn execute_step(
         PlanStep::EnsureRuntimeInstalled {
             runtime, version, ..
         } => crate::runtime_installer::install_host_runtime(runtime, version, true),
-        PlanStep::SyncGitCodebase {
-            repo_url,
-            branch,
-            root_dir,
-            owner,
-        } => {
-            let git_dir = format!("{}/.git", root_dir);
-            if Path::new(&git_dir).exists() {
-                if preserve_git_worktree {
-                    local_git_update::fast_forward(owner, root_dir, repo_url, branch)?;
-                } else {
-                    run_as_owner_checked(
-                        owner, root_dir, "git", &["-C", root_dir, "fetch", "origin", "--", branch], &[],
-                    )?;
-                    run_as_owner_checked(
-                        owner, root_dir, "git", &["-C", root_dir, "reset", "--hard", &format!("origin/{}", branch)], &[],
-                    )?;
-                }
-                Ok(format!(
-                    "Đã cập nhật Codebase từ Git ({} nhánh {})",
-                    repo_url, branch
-                ))
-            } else {
-                run_as_owner_checked(
-                    owner,
-                    root_dir,
-                    "git",
-                    &[
-                        "clone", "--branch", branch, "--depth", "1", "--", repo_url, root_dir,
-                    ],
-                    &[],
-                )?;
-                Ok(format!(
-                    "Đã clone Codebase từ Git ({} nhánh {})",
-                    repo_url, branch
-                ))
-            }
-        }
+        PlanStep::SyncGitCodebase { .. } => Err("A live Git deployment requires a staged site configuration".into()),
         PlanStep::ExtractArchiveToRoot {
             archive_name,
             root_dir,
@@ -1031,13 +1071,23 @@ fn execute_step(
                 command, root_dir
             ))
         }
+        PlanStep::WriteServiceEnvironment { path, content } => {
+            let env = content.as_ref().ok_or("Cannot execute a preview: rebuild the plan from its site configuration")?;
+            snapshot.write_with_mode(path, env.0.as_bytes(), 0o600)
+                .map_err(|e| format!("Failed to write private service environment {path}: {e}"))?;
+            Ok(format!("Installed private service environment {path}"))
+        }
         PlanStep::WriteConfigFile {
             path,
             content,
             description,
-            ..
+            mode,
         } => snapshot
-            .write_atomic(path, content.as_bytes())
+            .write_with_mode(path, content.as_bytes(), match mode.as_str() {
+                "0600" => 0o600,
+                "0644" => 0o644,
+                other => return Err(format!("Unsupported generated configuration mode: {other}")),
+            })
             .map(|_| format!("Đã ghi file {} ({})", path, description))
             .map_err(|e| format!("Không thể ghi file {}: {}", path, e)),
         PlanStep::EnableSystemdUnit { unit_name, restart } => {
@@ -1412,6 +1462,13 @@ pub fn remove_site_transactional(
         logs.push(format!("Removed systemd unit {}", unit));
     }
 
+    let env_file = crate::runtime::systemd::service_environment_path(&site.name);
+    match fs::remove_file(&env_file) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Failed removing the private service environment: {e}")),
+    }
+
     if let RuntimeConfig::Php { version, .. } = &site.runtime {
         let pool_path = format!("/etc/php/{}/fpm/pool.d/{}.conf", version, site.name);
         if Path::new(&pool_path).exists() {
@@ -1485,6 +1542,7 @@ fn run_as_owner_checked(
     }
 }
 
+#[cfg(test)]
 #[path = "executor/local-git-update.rs"]
 mod local_git_update;
 

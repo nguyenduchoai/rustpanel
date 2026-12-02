@@ -133,6 +133,8 @@ pub(super) struct Entry {
     pub owner_id: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_job: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<mpn_protocol::backup::RecoverySnapshot>,
     pub config: SiteConfig,
     pub operations: Vec<Operation>,
 }
@@ -166,7 +168,9 @@ impl Entry {
             hostname: self.config.hostnames[0].clone(),
             hostnames: self.config.hostnames.clone(),
             runtime: self.config.runtime.kind_label(),
-            root_dir: if self.import_job.is_some() {
+            root_dir: if self.recovery.is_some() {
+                format!("/srv/rustpanel-recovered/{}/web", self.config.name)
+            } else if self.import_job.is_some() {
                 format!("/var/lib/mpn/imported-sites/{}/web", self.config.name)
             } else {
                 self.config.root_dir.clone()
@@ -236,6 +240,10 @@ impl Registry {
                 && local_site::validate(site).is_ok()
                 && !entry.owner_id.is_nil()
                 && owners.insert(entry.owner_id)
+                && entry
+                    .recovery
+                    .as_ref()
+                    .is_none_or(|source| source.valid() && entry.import_job.is_none())
                 && entry.import_job.is_none_or(|job| {
                     !job.is_nil()
                         && entry.operations.first().and_then(|op| op.request_key) == Some(job)

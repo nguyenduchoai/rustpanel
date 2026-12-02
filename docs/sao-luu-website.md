@@ -80,18 +80,43 @@ Tạo site **Reverse proxy** trỏ đến ứng dụng. Trong thư mục `/etc/r
 ```json
 {
   "owner": "11111111-2222-4333-8444-555555555555",
-  "webroot": "/srv/shop",
+  "webroot": "/srv/shop/web",
   "postgres": {
     "project": "shop",
     "service": "db",
     "volume": "shop_pgdata",
     "database": "shop",
     "user": "postgres"
+  },
+  "recovery": {
+    "web_project": "shop",
+    "web_service": "web",
+    "web_mount": "/app",
+    "web_port": 8080,
+    "web_user": "1000:1000",
+    "command": ["python3", "/app/server.py"],
+    "app_role": "shop_app"
   }
 }
 ```
 
 Chọn cây thư mục ứng dụng chứa cả tệp cấu hình và dữ liệu web cần phục hồi. Dùng một thư mục con của `/srv`, `/opt`, `/home` hoặc `/var/www` có đường dẫn cha do root kiểm soát. Những volume khác, dữ liệu bên ngoài thư mục và các role toàn cluster cần chính sách sao lưu riêng. Tác vụ dùng `pg_dump` trong container đang chạy, qua Unix socket cục bộ của PostgreSQL. Tài khoản đã chọn cần quyền đọc toàn bộ database và xem `data_directory`. Container cần có các chương trình `psql`, `pg_dump` và `pg_restore`. Cấu hình triển khai và danh tính xác thực của RustPanel cũng cần bản sao riêng khi lập kế hoạch phục hồi toàn VPS.
+
+Mục `recovery` dùng để dựng lại cả ứng dụng. Điền thông tin thực tế của service web, đường dẫn đích của bind mount, cổng nghe bên trong container và UID:GID chạy web. Service Compose độc lập cần có đúng một bind mount chứa webroot. Với web do agent RustPanel quản lý, dùng tên project `mpn-<site>`, `web_service: "active"` và webroot đăng ký để theo phiên bản đang phục vụ sau mỗi lần deploy. Panel chỉ chấp nhận hai mount phụ `original` và `shared` của đúng phiên bản do agent quản lý khi cả hai còn trống suốt lúc tạo snapshot. Dữ liệu riêng ở các mount đó cần được đưa vào kế hoạch phục hồi trước. Nếu image đã có lệnh khởi động phù hợp, có thể bỏ `command`. Thêm các biến riêng của app vào `environment`. Đặt `writable_web: true` khi app cần ghi vào webroot và cấp quyền cho UID tương ứng. Khi web nguồn chạy bằng root, quản trị viên chọn UID:GID thường có quyền đọc hoặc ghi đủ cho ứng dụng ở đích. Với tiến trình nguồn đã chạy bằng tài khoản thường, UID:GID phải khớp. Giữ tệp ánh xạ bên ngoài webroot.
+
+RustPanel ghi vào snapshot hai image đang chạy, database, quyền sở hữu và quyền trực tiếp trên các đối tượng. Khi khôi phục, web nhận `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` và `DATABASE_URL` mới. Dùng tài khoản `app_role` với quyền ứng dụng thực sự cần. Các tài khoản chỉ sở hữu đối tượng được tạo ở chế độ `NOLOGIN`. Để dựng lại toàn site, role ứng dụng phải là tài khoản `LOGIN` thông thường. RustPanel kiểm tra quyền đọc, ghi và thực thi của role này ở nguồn rồi đăng nhập bằng mật khẩu mới ở máy đích để đối chiếu trước khi mở web. Nếu có tài khoản đăng nhập thứ hai được cấp quyền trực tiếp, group role, `BYPASSRLS`, thiết lập riêng như `search_path` hoặc hàm `SECURITY DEFINER` phụ thuộc quyền quản trị, tác vụ yêu cầu quy trình sao lưu quyền riêng. Khi thay DDL hoặc quyền trong lúc sao lưu, tạo lại snapshot sau khi hoàn tất thay đổi. Cấu hình nhiều database hoặc dịch vụ phụ cần quy trình riêng. Trên cùng kiến trúc CPU, snapshot mặc định có đủ image để dựng app PostgreSQL khi registry ngừng hoạt động. Đặt `"bundle_images": false` nếu chủ động tải lại image theo digest từ registry ở máy đích. Image chỉ có cục bộ luôn được kèm theo.
+
+## Dựng lại cả site trên VPS mới
+
+1. Cài RustPanel Community cùng phiên bản có chức năng khôi phục và bộ máy rustic trên VPS đích. Đăng nhập bằng tài khoản quản trị của máy mới. Chép profile, mật khẩu giải mã, khóa truy cập kho và CA đã cất riêng vào `/etc/rustpanel/backups/<id>/` với quyền như trên. Dùng kho đã có snapshot.
+2. Mở **Website → Sao lưu**, chọn kho rồi mở **Khôi phục cả website sang VPS này** và bấm **Đọc các site trong kho**. Danh sách đọc trực tiếp từ kho ngay cả khi Panel ở máy đích chưa có site nào.
+3. Chọn bản sao theo tên, thời điểm và ID. Nhập tên site mới, hostname và cổng loopback còn trống. Bật **Cấp HTTPS** khi DNS trỏ về VPS đích và tên miền dùng được với Let's Encrypt. Để diễn tập song song với hệ thống nguồn, dùng tên miền thử đã trỏ về máy mới. WordPress cần giữ tên miền gốc để đường dẫn bài viết và phiên đăng nhập hoạt động đúng.
+4. RustPanel kiểm tra danh tính chủ sở hữu trong snapshot, SHA-256 và dung lượng đĩa trước khi dựng site. Với PostgreSQL, Panel tạo volume rỗng và tài khoản mới, nhập dump, khởi động container web, kiểm tra phản hồi rồi mới cấu hình vhost. Theo dõi mã thao tác tại **Website**. Có thể triển khai lại hoặc sao lưu site vừa khôi phục. Bản sao PostgreSQL cũ chỉ có `database.dump` cần được khôi phục ra thư mục riêng hoặc tạo lại với mục `recovery` ở nguồn.
+5. Mở `https://<hostname-đích>/` qua trình duyệt, đối chiếu số dòng, mã giao dịch hoặc checksum với mốc snapshot. `pg_dump` lấy ảnh nhất quán của database tại một thời điểm. Những giao dịch commit sau mốc đó thuộc lần sao lưu kế tiếp.
+
+Sau khi nạp xong database và đối chiếu quyền, Panel ghi trạng thái xuống đĩa trước khi cho web chạy. Nếu web hoặc HTTPS chưa lên, triển khai lại cùng site để tiếp tục dùng volume đó. Muốn thử snapshot khác sau mốc này, chọn tên site, hostname và cổng đích mới.
+
+Quy trình cũng nhận site tĩnh, PHP và WordPress thuộc các kiểu được liệt kê ở trên. Site PHP và WordPress dùng mẫu container của RustPanel và cần các image runtime đó trên VPS đích hoặc truy cập registry. Diễn tập trước khi đổi DNS. Chỉ xóa site nguồn hoặc mở ghi ở đích khi đã đối chiếu dữ liệu với mốc đã chọn.
 
 ## Lịch chạy và khôi phục
 

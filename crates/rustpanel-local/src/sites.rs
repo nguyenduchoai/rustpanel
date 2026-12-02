@@ -119,7 +119,7 @@ impl SiteManager {
         site: SiteConfig,
         request_key: Option<Uuid>,
     ) -> Result<SiteSummary, SiteError> {
-        self.create_with_source(site, request_key, None).await
+        self.create_with_source(site, request_key, None, None).await
     }
 
     pub(crate) async fn import(
@@ -127,7 +127,44 @@ impl SiteManager {
         site: SiteConfig,
         job: Uuid,
     ) -> Result<SiteSummary, SiteError> {
-        self.create_with_source(site, Some(job), Some(job)).await
+        self.create_with_source(site, Some(job), Some(job), None)
+            .await
+    }
+
+    pub(crate) async fn recover(
+        &self,
+        site: SiteConfig,
+        source: mpn_protocol::backup::RecoverySnapshot,
+        key: Option<Uuid>,
+    ) -> Result<SiteSummary, SiteError> {
+        if !source.valid() {
+            return Err(SiteError::new(400, "Định danh snapshot không hợp lệ."));
+        }
+        self.create_with_source(site, key, None, Some(source)).await
+    }
+
+    pub(crate) async fn recovery_retry(
+        &self,
+        site: &SiteConfig,
+        source: &mpn_protocol::backup::RecoverySnapshot,
+        key: Uuid,
+    ) -> Result<Option<SiteSummary>, SiteError> {
+        let previous = self.store.read(|state| match state.by_request(Some(key)) {
+            Some((entry, op))
+                if entry.config == *site
+                    && entry.recovery.as_ref() == Some(source)
+                    && op.claim
+                    && matches!(op.action, Action::Create | Action::Redeploy) =>
+            {
+                Ok(Some(op.id))
+            }
+            Some(_) => Err(SiteError::key_conflict()),
+            None => Ok(None),
+        })?;
+        match previous {
+            Some(id) => self.result(&site.name, id).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     pub(crate) fn imported_status(&self, job: Uuid) -> Result<Option<SiteSummary>, SiteError> {
@@ -152,6 +189,7 @@ impl SiteManager {
         site: SiteConfig,
         request_key: Option<Uuid>,
         import_job: Option<Uuid>,
+        recovery: Option<mpn_protocol::backup::RecoverySnapshot>,
     ) -> Result<SiteSummary, SiteError> {
         validate_key(request_key)?;
         local_site::validate(&site).map_err(|e| SiteError::new(400, e))?;
@@ -166,12 +204,30 @@ impl SiteManager {
             if let Some((entry, op)) = state.by_request(request_key) {
                 return if entry.config == site
                     && entry.import_job == import_job
-                    && op.action == Action::Create
+                    && entry.recovery == recovery
+                    && (op.action == Action::Create
+                        || (recovery.is_some() && op.action == Action::Redeploy && op.claim))
                 {
                     Ok((op.id, false))
                 } else {
                     Err(SiteError::key_conflict())
                 };
+            }
+            if let Some(previous) = state.sites.get_mut(&name) {
+                // Replacing a failed initial recovery requires the same local owner and
+                // target configuration. The helper also fences published and ready data.
+                if recovery.is_some()
+                    && previous.recovery.is_some()
+                    && previous.config == site
+                    && !previous.deployed()
+                    && previous.last().progress.status() == "failed"
+                {
+                    let op = Operation::new(Action::Redeploy, request_key, true);
+                    let id = op.id;
+                    previous.recovery = recovery;
+                    previous.operations.push(op);
+                    return Ok((id, true));
+                }
             }
             check_conflicts(state, &site)?;
             let op = Operation::new(Action::Create, request_key, true);
@@ -181,6 +237,7 @@ impl SiteManager {
                 Entry {
                     owner_id: Uuid::new_v4(),
                     import_job,
+                    recovery,
                     config: site,
                     operations: vec![op],
                 },

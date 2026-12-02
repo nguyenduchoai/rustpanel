@@ -241,6 +241,14 @@ pub enum RuntimeConfig {
 }
 
 impl RuntimeConfig {
+    pub fn environment(&self) -> Option<&BTreeMap<String, String>> {
+        match self {
+            Self::Node { env_vars, .. } | Self::Python { env_vars, .. }
+            | Self::Go { env_vars, .. } | Self::Rust { env_vars, .. } => Some(env_vars),
+            _ => None,
+        }
+    }
+
     pub fn kind_label(&self) -> &'static str {
         match self {
             Self::Static { .. } => "static",
@@ -314,7 +322,21 @@ pub struct SiteConfig {
 }
 
 impl SiteConfig {
+    pub fn uses_git_source(&self) -> bool {
+        self.codebase.git_repo_url.as_deref().is_some_and(|url| !url.trim().is_empty())
+    }
+
+    pub fn requires_private_service_environment(&self) -> bool {
+        self.isolation == IsolationEngine::NativeSystemd
+            && self.runtime.environment().is_some_and(|vars| !vars.is_empty())
+    }
+
     pub fn venv_dir(&self) -> String {
+        // Staged Git releases need independent native modules and Python dependencies.
+        let root = std::path::Path::new(&self.root_dir);
+        if root.parent().and_then(|p| p.file_name()).is_some_and(|p| p == ".rustpanel-releases") {
+            return format!("{}/.git/rustpanel-venv", self.root_dir);
+        }
         format!("/home/{}/venv", self.system_user)
     }
 

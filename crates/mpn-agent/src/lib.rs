@@ -1,4 +1,6 @@
 mod atomic_file;
+#[path = "plan-preview.rs"]
+pub mod plan_preview;
 pub mod docker_sock;
 pub mod executor;
 mod local_ownership;
@@ -509,7 +511,8 @@ mod tests {
         let c_unit = c_plan.generated_systemd_unit.expect("systemd unit expected");
         assert!(c_unit.contains("ExecStart=/home/site_actix/www/.mpn-bin/actix-core"));
         assert!(c_unit.contains("MemoryMax=1024M"));
-        assert!(c_unit.contains("Environment=\"RUST_LOG=warn\""));
+        assert!(c_unit.contains("EnvironmentFile=/etc/mpn/service-env/"));
+        assert!(!c_unit.contains("RUST_LOG=warn"));
 
         // 3. validate_runtime_label & execute_self_update dry-run + rejections
         assert_eq!(

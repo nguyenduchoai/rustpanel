@@ -6,7 +6,7 @@ mod mapped;
 mod mounts;
 #[cfg(test)]
 mod tests;
-mod tree;
+pub(super) mod tree;
 mod wordpress;
 
 use super::containers::Project;
@@ -19,6 +19,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use tree::{visit, Space};
 use uuid::Uuid;
+pub(super) const SOURCE_MAPPING_LIMIT:usize=8192;
 
 fn native_static(site: &SiteConfig) -> Result<(PathBuf, u32), String> {
     if !matches!(site.runtime, RuntimeConfig::Static { .. }) {

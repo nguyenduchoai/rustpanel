@@ -36,6 +36,10 @@ pub enum AgentToCloudMessage {
         agent_version: String,
         #[serde(default)]
         site_operations_v1: bool,
+        #[serde(default)]
+        private_service_environment_v1: bool,
+        #[serde(default)]
+        staged_git_releases_v1: bool,
         telemetry: NodeTelemetry,
     },
     Heartbeat {

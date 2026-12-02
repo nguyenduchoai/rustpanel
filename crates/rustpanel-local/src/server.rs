@@ -175,6 +175,15 @@ pub fn router(
             }),
         )
         .route(
+            "/panel/assets/recovery.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/recovery.js"),
+                )
+            }),
+        )
+        .route(
             "/panel/assets/app.css",
             get(|| async {
                 (

@@ -1,3 +1,41 @@
+/// Conventional database and runtime credential files need private access even
+/// when an older Cloud snapshot labels them world-readable.
+pub fn is_site_credential_file(rel_path: &str) -> bool {
+    let path = rel_path.to_ascii_lowercase();
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    let compose = name
+        .strip_prefix("docker-compose")
+        .or_else(|| name.strip_prefix("compose"));
+    name == ".env"
+        || name.starts_with(".env.")
+        || name.ends_with(".env")
+        || name == "wp-config.php"
+        || name.starts_with("wp-config.php.")
+        || matches!(
+            name,
+            ".pgpass"
+                | "pgpass.conf"
+                | ".pg_service.conf"
+                | ".my.cnf"
+                | "client.cnf"
+                | "app-password"
+                | "root-password"
+                | "db-admin"
+        )
+        || compose.is_some_and(|tail| {
+            tail.starts_with('.') && (tail.ends_with(".yaml") || tail.ends_with(".yml"))
+        })
+        || path.split('/').any(|part| part == "secrets")
+}
+
+pub fn site_file_permissions<'a>(rel_path: &str, requested: &'a str) -> Option<&'a str> {
+    match requested {
+        "0644" | "0755" if is_site_credential_file(rel_path) => Some("0600"),
+        "0600" | "0640" | "0644" | "0755" => Some(requested),
+        _ => None,
+    }
+}
+
 pub fn is_safe_site_relative_file_path(rel_path: &str) -> bool {
     if rel_path.is_empty()
         || rel_path.len() > 240
@@ -21,4 +59,31 @@ pub fn is_safe_site_relative_file_path(rel_path: &str) -> bool {
     rel_path
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::site_file_permissions;
+
+    #[test]
+    fn recognized_database_configs_never_get_world_permissions() {
+        for name in [
+            ".env",
+            "nested/.env.prod",
+            "db.env",
+            "docker-compose.yml",
+            "compose.prod.yaml",
+            "config/wp-config.php",
+            "secrets/postgres",
+            ".pgpass",
+        ] {
+            assert_eq!(site_file_permissions(name, "0644"), Some("0600"));
+            assert_eq!(site_file_permissions(name, "0755"), Some("0600"));
+            assert_eq!(site_file_permissions(name, "0640"), Some("0640"));
+            assert_eq!(site_file_permissions(name, "0777"), None);
+        }
+        for name in ["public.txt", "styles/compose.css", "scripts/compose.sh"] {
+            assert_eq!(site_file_permissions(name, "0644"), Some("0644"));
+        }
+    }
 }

@@ -14,6 +14,8 @@ struct Pending {
     generation: Uuid,
     hosts: Vec<String>,
     tls: bool,
+    #[serde(default)]
+    health_path: Option<String>,
     previous: Option<route::SavedConfig>,
 }
 
@@ -25,12 +27,14 @@ pub(super) fn begin(
     site: &SiteConfig,
     generation: Uuid,
     previous: Option<&route::SavedConfig>,
+    health_path: &str,
 ) -> Result<(), String> {
     let handoff = Pending {
         generation,
         hosts: site.hostnames.clone(),
         tls: site.ssl_mode != SslMode::None,
         previous: previous.cloned(),
+        health_path: Some(health_path.to_owned()),
     };
     let bytes = serde_json::to_vec(&handoff).map_err(|e| e.to_string())?;
     crate::atomic_file::replace(&path(&site.name), &bytes, 0o600).map_err(|e| e.to_string())
@@ -111,7 +115,7 @@ pub(crate) fn recover(site: &SiteConfig) -> Result<(), String> {
         .as_ref()
         .ok_or_else(|| "Routed container no longer exists".to_string())
         .and_then(|_| {
-            crate::site_lifecycle::probe_generation(hosts, tls, Some(&site.name), Some(&token))
+            crate::site_lifecycle::probe_path(hosts, tls, Some(&site.name), Some(&token), guard.and_then(|p| p.health_path.as_deref()).unwrap_or("/"))
         });
     match verified {
         Ok(_) => {

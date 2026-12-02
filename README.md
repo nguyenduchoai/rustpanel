@@ -107,9 +107,13 @@ Trong Panel, mở biểu mẫu tạo website, nhập tên site và tên miền, 
 
 Khi triển khai lại từ Git, Panel chỉ cập nhật theo kiểu fast-forward. Nếu bạn đã sửa file được Git theo dõi ngay trên VPS hoặc lịch sử nhánh đã rẽ, Panel dừng để bạn có thể sao lưu hoặc xử lý thay đổi. Panel kiểm tra phản hồi của website trước khi báo triển khai thành công. Định danh và trạng thái của các site cục bộ nằm trong `/var/lib/rustpanel-local`, tài khoản và chứng chỉ đăng nhập trong `/etc/rustpanel`. Khi sao lưu, giữ cả hai thư mục này, `/etc/mpn`, cấu hình Nginx và dữ liệu riêng của website hoặc cơ sở dữ liệu.
 
+**Deploy Git trên nhánh phát triển.** Panel dựng mã và các phụ thuộc ở thư mục phiên bản riêng. Nếu một file Git đã được sửa tay hoặc build lỗi, bản đang phục vụ tiếp tục chạy. Với app HTTP dùng systemd, chương trình cần đọc cổng từ `PORT` để Panel khởi động thử bản mới song song. Thêm tệp `.rustpanel-health` vào gốc kho Git, chỉ chứa đường dẫn như `/ready`. Endpoint này cần trả 2xx khi kết nối database và các dịch vụ bắt buộc đã sẵn sàng. Mặc định Panel thử `/` và chấp nhận 2xx/3xx. Thay đổi schema cần tương thích với cả hai bản trong lúc chuyển. Mã tự ghi dữ liệu ngoài cây nguồn, bao gồm các bước migration database, sử dụng cơ chế giao dịch riêng của ứng dụng.
+
+Khi thay app systemd đang chạy sau Nginx do Panel tạo, bản cũ tiếp tục nhận truy cập qua một cổng loopback trong lúc khởi động bản mới. Nếu kết nối cũ còn truyền dữ liệu khi hết thời gian chờ, Panel giữ bản đang phục vụ để quản trị viên có thể thử lại sau. Panel thử cấu hình TLS mới trên loopback, rồi xác nhận đúng mã phiên bản qua địa chỉ chính thức. Nếu helper bị ngắt giữa chừng, lần khởi động sau tự đọc nhật ký để khôi phục. Nếu bản mới đã có thể nhận ghi trước khi kiểm tra cuối thất bại, thư mục của lần triển khai đó được giữ để đối chiếu.
+
 ## Sao lưu website từ /panel
 
-Trên nhánh phát triển, mở **Website → Sao lưu** để tạo bản sao mã hóa, đặt lịch hằng ngày, xem lịch sử và khôi phục một phiên bản vào thư mục riêng. Tính năng chạy ngay trên VPS với công cụ **rustic** viết bằng Rust. Tài khoản Community cục bộ dùng được cả kho trên đĩa và kho ngoài VPS. Bản phát hành v0.3.1 có trước tính năng này. [Cài đặt, cấu hình kho và diễn tập khôi phục](docs/sao-luu-website.md)
+Trên nhánh phát triển, mở **Website → Sao lưu** để tạo snapshot mã hóa, đặt lịch, khôi phục ra thư mục riêng hoặc **khôi phục cả website sang VPS mới**. Với ứng dụng Compose đã đăng ký service web và PostgreSQL, RustPanel khôi phục mã nguồn, image, database và quyền dữ liệu vào volume mới, sau đó kiểm tra web và cấu hình HTTPS cho tên miền đích. VPS mới chỉ cần truy cập được kho và có khóa giải mã. Tính năng dùng **rustic** viết bằng Rust, chạy trong gói Community cục bộ. Bản phát hành v0.3.1 có trước tính năng này. [Cấu hình kho ngoài VPS, phạm vi hỗ trợ và diễn tập khôi phục](docs/sao-luu-website.md)
 
 Với WordPress nhập từ aaPanel hoặc CyberPanel, mỗi bản sao gồm tệp web, ảnh, cấu hình triển khai và bản dump MariaDB nhất quán. Ứng dụng Docker Compose có PostgreSQL riêng được hỗ trợ qua ánh xạ thư mục app và volume database. Khi khôi phục, Panel kiểm tra SHA-256, quyền và chủ sở hữu tệp trước khi trả đường dẫn kết quả. [Công cụ rustic](https://github.com/rustic-rs/rustic)
 
@@ -118,6 +122,8 @@ Với WordPress nhập từ aaPanel hoặc CyberPanel, mỗi bản sao gồm t�
 Trên `/panel` của XGO Cloud, chọn **Thêm VPS Mới (SSH)**, nhập IP, cổng SSH, mật khẩu `root`, rồi chọn **Cài đặt Agent & Ghép nối Tunnel**. Để điền ô fingerprint SSH, lấy giá trị `SHA256:…` từ console của nhà cung cấp bằng `ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub`. Cloud cấp mã riêng cho VPS. Dịch vụ `mpn-agent` kết nối ra ngoài qua WSS và VPS hiện **Online** khi ghép nối thành công. [Script ghép nối Cloud](scripts/install-agent.sh)
 
 Panel cục bộ quản lý các site được tạo qua giao diện của nó. Nếu đường kết nối tới Cloud bị gián đoạn, bạn vẫn có thể mở Panel cục bộ bằng IP, dùng SSH và vận hành các website trên VPS. Bản Agent `v0.1.0` chỉ hỗ trợ điều khiển từ Cloud. Chế độ đăng nhập trực tiếp bằng IP có từ `v0.2.0`.
+
+Ở bản phát triển này, các biến môi trường Cloud cấu hình cho ứng dụng Node.js, Python, Go và Rust chạy bằng systemd nằm trong `/etc/mpn/service-env/<site>.env`, do root sở hữu, quyền `0600`. Khi nâng từ v0.3.1, cập nhật cả agent và root helper rồi triển khai lại từng site dùng biến môi trường để thay unit cũ. Thay các khóa hoặc mật khẩu DB đã từng lưu trong unit cũ sau khi app chạy lại.
 
 ## Tự biên dịch
 

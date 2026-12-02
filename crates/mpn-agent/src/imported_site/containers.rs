@@ -77,9 +77,9 @@ impl<'a> Project<'a> {
     pub fn check_resources(&self, fresh: bool) -> Result<(), String> {
         let label = format!("label=com.docker.compose.project={}", self.id);
         for (kind, format, named) in [
-            ("container", "{{.ID}}", None),
-            ("volume", "{{.Name}}", Some("database")),
-            ("network", "{{.Name}}", Some("default")),
+            ("container", "{{.ID}}", &[][..]),
+            ("volume", "{{.Name}}", &["database"][..]),
+            ("network", "{{.Name}}", &["default", "database"][..]),
         ] {
             let mut cmd = docker();
             cmd.args([kind, "ls", "--filter", &label, "--format", format]);
@@ -94,7 +94,7 @@ impl<'a> Project<'a> {
                 .lines()
                 .map(str::to_owned)
                 .collect();
-            if let Some(suffix) = named {
+            for suffix in named {
                 let name = format!("{}_{suffix}", self.id);
                 let filter = format!("name={name}");
                 let mut cmd = docker();

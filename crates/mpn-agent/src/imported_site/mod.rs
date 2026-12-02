@@ -1,6 +1,8 @@
 mod backup;
 pub(crate) use backup::stage_backup;
 mod capacity;
+pub(crate) use capacity::require_recovery_space;
+pub(crate) mod recovery;
 mod containers;
 mod database;
 #[path = "project-spec.rs"]
@@ -188,6 +190,7 @@ fn start(site: &SiteConfig, project: &Project<'_>, wordpress: bool) -> Result<()
 }
 
 pub(super) fn control(site: &SiteConfig, action: &ServiceAction) -> Result<(), String> {
+    if recovery::control_if_recovered(site, action)? { return Ok(()); }
     let path = dir(site);
     if let Some(reg) = registration(&path)? {
         if !reg.ready {

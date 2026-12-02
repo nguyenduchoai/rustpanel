@@ -330,7 +330,7 @@ pub fn deploy_compose_stack_on_host(
     fs::create_dir_all(stack_dir)
         .map_err(|e| format!("Không thể tạo thư mục stack {}: {}", stack_dir, e))?;
     let compose_path = Path::new(stack_dir).join("docker-compose.yml");
-    fs::write(&compose_path, compose_yaml.as_bytes())
+    crate::atomic_file::replace(Path::new(&compose_path), compose_yaml.as_bytes(), 0o600)
         .map_err(|e| format!("Không thể ghi docker-compose.yml: {}", e))?;
 
     let compose_str = compose_path.to_string_lossy().to_string();
@@ -390,7 +390,7 @@ pub fn execute_docker_op(op: &mpn_protocol::DockerOp) -> Result<serde_json::Valu
                 }))
             } else {
                 fs::create_dir_all(&stack_dir)
-                    .and_then(|_| fs::write(&compose_path, compose_yaml.as_bytes()))
+                    .and_then(|_| crate::atomic_file::replace(Path::new(&compose_path), compose_yaml.as_bytes(), 0o600))
                     .map_err(|e| format!("Failed to write Compose stack: {}", e))?;
                 Ok(serde_json::json!({
                     "message": format!("Saved Compose stack '{}' at {}", stack_name, compose_path),

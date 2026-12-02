@@ -87,7 +87,8 @@ async fn backup_api_fences_writes_deduplicates_retries_and_reads_durable_proof()
                     .get(&operation_id)
                     .cloned()
                     .unwrap_or(json!({"status":"absent"})),
-                RootRequest::SiteOperation { operation_id, .. } => {
+                RootRequest::SiteOperation { operation_id, .. }
+                | RootRequest::StagedGitOperation { operation_id, .. } => {
                     receipts.insert(operation_id,json!({"status":"completed","result":{"success":true,"data":{"site_health":"running"}}}));
                     Value::Null
                 }
@@ -117,15 +118,34 @@ async fn backup_api_fences_writes_deduplicates_retries_and_reads_durable_proof()
         }
     });
     let site = json!({"name":"demo","system_user":"site_demo","root_dir":"/home/site_demo/www","hostnames":["demo.example.com"],"runtime":{"kind":"static","spa_fallback":false},"isolation":"native_systemd","codebase":{"git_repo_url":"https://example.com/group/site.git","git_branch":"main"},"ssl_mode":"none","speed_boost":false});
-    let created = request(
-        &app,
-        Method::POST,
-        "/panel/api/sites",
-        &headers[..3],
-        Some(site),
-    )
-    .await;
-    assert_eq!(created.status(), StatusCode::CREATED);
+    // The real create endpoint can return pending when another worker owns the receipt.
+    // Backups are eligible only after site health has been durably confirmed.
+    let create_key = Uuid::new_v4().to_string();
+    let create_headers = [
+        headers[0],
+        headers[1],
+        headers[2],
+        ("idempotency-key", create_key.as_str()),
+    ];
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            let created = request(
+                &app,
+                Method::POST,
+                "/panel/api/sites",
+                &create_headers,
+                Some(site.clone()),
+            )
+            .await;
+            assert_eq!(created.status(), StatusCode::CREATED);
+            if body_json(created).await["status"] == "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
     let (first, retry) = tokio::join!(
         request(&app, Method::POST, jobs, &headers, Some(body.clone())),
         request(&app, Method::POST, jobs, &headers, Some(body))
@@ -203,5 +223,167 @@ async fn backup_api_fences_writes_deduplicates_retries_and_reads_durable_proof()
     let saved = body_json(request(&app, Method::GET, overview, &headers[..1], None).await).await;
     assert_eq!(saved["schedules"][0]["hour_utc"], 8);
     assert!(!saved.to_string().contains("owner_id"));
+    helper.abort();
+}
+
+#[tokio::test]
+async fn recovery_in_empty_panel_binds_snapshot_before_claim_and_requires_matching_receipt() {
+    let (directory, app) = fixture();
+    let list = "/panel/api/backups/recovery/remote";
+    let recover = "/panel/api/backups/recover";
+    assert_eq!(
+        request(&app, Method::GET, list, &[], None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let (cookie, csrf) = sign_in(&app, PASSWORD).await;
+    let key = Uuid::new_v4().to_string();
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-rustpanel-csrf", csrf.as_str()),
+        ("idempotency-key", key.as_str()),
+    ];
+    let owner = Uuid::new_v4();
+    let source = "a".repeat(64);
+    let mut body = json!({"profile":"remote","site":"original","owner":owner,"snapshot":source,"target":"fresh","hostname":"replacement.example.org","port":8519,"https":true});
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            recover,
+            &headers[..2],
+            Some(body.clone())
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            recover,
+            &headers[..3],
+            Some(body.clone())
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let sock = UnixListener::bind(directory.path().join("root.sock")).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let dispatched = calls.clone();
+    let helper = tokio::spawn(async move {
+        let mut receipts = BTreeMap::new();
+        loop {
+            let (mut stream, _) = sock.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            let data = match serde_json::from_str::<RootRequest>(&line).unwrap() {
+                RootRequest::BackupTargets => json!(["remote"]),
+                RootRequest::RecoveryCatalog { .. } => {
+                    json!([{"id":"a".repeat(64),"owner":owner,"site":"original","time":"2026-01-01T12:00:00Z","full_site":false}])
+                }
+                RootRequest::ValidateRecoverySource { source, .. } => {
+                    json!({"full_site":source.snapshot != "a".repeat(64),"target_available":true})
+                }
+                RootRequest::QueryOperation { operation_id } => receipts
+                    .get(&operation_id)
+                    .cloned()
+                    .unwrap_or(json!({"status":"absent"})),
+                RootRequest::SiteOperation {
+                    operation_id,
+                    command,
+                } => {
+                    let RootRequest::LocalSiteCommand {
+                        owner_id,
+                        create: true,
+                        command,
+                    } = *command
+                    else {
+                        panic!("expected target reservation");
+                    };
+                    assert_ne!(owner_id, owner);
+                    let RootRequest::RecoverLocalSite { site, source } = *command else {
+                        panic!("expected restore");
+                    };
+                    assert_eq!(source.owner, owner);
+                    assert_eq!(site.ssl_mode, mpn_protocol::SslMode::LetsEncrypt);
+                    let count = dispatched.fetch_add(1, Ordering::SeqCst);
+                    let result = match count {
+                        0 => json!({"success":false,"message":"free disk space"}),
+                        1 => {
+                            json!({"success":true,"data":{"site_health":"running","snapshot":source.snapshot}})
+                        }
+                        _ => {
+                            json!({"success":true,"data":{"site_health":"running","snapshot":"f".repeat(64)}})
+                        }
+                    };
+                    receipts.insert(operation_id, json!({"status":"completed","result":result}));
+                    Value::Null
+                }
+                _ => Value::Null,
+            };
+            let mut frame = serde_json::to_vec(&RootResponse {
+                data: Some(data),
+                ..RootResponse::ok("checked")
+            })
+            .unwrap();
+            frame.push(b'\n');
+            let _ = stream.write_all(&frame).await;
+        }
+    });
+    let catalog = body_json(request(&app, Method::GET, list, &headers[..1], None).await).await;
+    assert_eq!(catalog[0]["owner"], owner.to_string());
+    assert_eq!(catalog[0]["full_site"], false);
+    assert_eq!(
+        request(&app, Method::POST, recover, &headers, Some(body.clone()))
+            .await
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    body["snapshot"] = json!("b".repeat(64));
+    let first =
+        body_json(request(&app, Method::POST, recover, &headers, Some(body.clone())).await).await;
+    assert_eq!(first["status"], "failed", "{first}");
+    // An unpublished failed candidate can be retried with a different full snapshot.
+    let retry = Uuid::new_v4().to_string();
+    let headers = [
+        headers[0],
+        headers[1],
+        headers[2],
+        ("idempotency-key", retry.as_str()),
+    ];
+    body["snapshot"] = json!("c".repeat(64));
+    let complete =
+        body_json(request(&app, Method::POST, recover, &headers, Some(body.clone())).await).await;
+    assert_eq!(complete["status"], "running", "{complete}");
+    assert_eq!(complete["root_dir"], "/srv/rustpanel-recovered/fresh/web");
+    let duplicate =
+        body_json(request(&app, Method::POST, recover, &headers, Some(body.clone())).await).await;
+    assert_eq!(complete["operation_id"], duplicate["operation_id"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let next = Uuid::new_v4().to_string();
+    let headers = [
+        headers[0],
+        headers[1],
+        headers[2],
+        ("idempotency-key", next.as_str()),
+    ];
+    assert_eq!(
+        request(&app, Method::POST, recover, &headers, Some(body.clone()))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    body["target"] = json!("another");
+    body["port"] = json!(8520);
+    body["hostname"] = json!("another.example.org");
+    let unknown = body_json(request(&app, Method::POST, recover, &headers, Some(body)).await).await;
+    assert_eq!(unknown["status"], "unknown", "{unknown}");
     helper.abort();
 }

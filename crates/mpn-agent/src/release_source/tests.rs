@@ -148,3 +148,39 @@ fn an_unmanaged_git_tree_is_still_served_when_no_remote_is_configured() {
         b"local entry point"
     );
 }
+
+#[test]
+fn staged_build_isolated_from_live_outputs_and_late_tracked_edits() {
+    let f = Fixture::new();
+    let repo = f.path("repo");
+    let old = f.path("original");
+    let first = f.path("candidate");
+    let next = f.path("next");
+    git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("app"), b"v1").unwrap();
+    git(&repo, &["add", "app"]);
+    git(&repo, &["commit", "-qm", "first"]);
+    let url = format!("file://{}", repo.display());
+    git(&old, &["clone", "--", &url, "."]);
+    fs::write(old.join("orders"), b"persistent").unwrap();
+    let stage = |base: &Path, dest: &Path| worker("root", base, &["stage", dest.to_str().unwrap(), &url, "main", "native"]);
+    stage(&old, &first).unwrap();
+    assert!(!first.join("orders").exists());
+    fs::create_dir(first.join("dist")).unwrap();
+    fs::write(first.join("dist/bundle"), "compiled v1").unwrap();
+    worker("root", &old, &["native-attach", first.to_str().unwrap()]).unwrap();
+    assert_eq!(fs::read(first.join("orders")).unwrap(), b"persistent");
+    fs::write(repo.join("app"), b"v2").unwrap();
+    git(&repo, &["commit", "-qam", "second"]);
+    stage(&first, &next).unwrap();
+    fs::create_dir(next.join("dist")).unwrap();
+    fs::write(next.join("dist/bundle"), b"broken build").unwrap();
+    assert_eq!(fs::read(first.join("dist/bundle")).unwrap(), b"compiled v1");
+    assert_eq!(fs::read(first.join("app")).unwrap(), b"v1");
+    worker("root", &first, &["native-attach", next.to_str().unwrap()]).unwrap();
+    assert_eq!(fs::read(next.join("orders")).unwrap(), b"persistent");
+    worker("root", &first, &["verify-base", next.to_str().unwrap(), &url]).unwrap();
+    fs::write(first.join("app"), b"operator hotfix during build").unwrap();
+    assert!(worker("root", &first, &["verify-base", next.to_str().unwrap(), &url]).is_err());
+    assert_eq!(fs::read(first.join("app")).unwrap(), b"operator hotfix during build");
+}

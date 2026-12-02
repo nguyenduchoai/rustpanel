@@ -20,6 +20,8 @@ use std::sync::Arc;
 pub(super) fn routes(manager: Arc<Manager>) -> Router {
     Router::new()
         .route("/panel/api/backups", get(overview))
+        .route("/panel/api/backups/recovery/{profile}", get(super::recovery::catalog))
+        .route("/panel/api/backups/recover", post(super::recovery::recover))
         .route(
             "/panel/api/backups/snapshots/{site}/{profile}",
             get(snapshots),
