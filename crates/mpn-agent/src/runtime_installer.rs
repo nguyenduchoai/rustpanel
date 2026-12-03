@@ -550,6 +550,12 @@ pub fn install_host_runtime(kind: &str, version: &str, real: bool) -> Result<Str
                     codename = v.trim_matches('"');
                 }
             }
+            if arch_raw == "aarch64" && distro == "debian" && codename == "bullseye" {
+                return Err(
+                    "MongoDB 8.0 trên ARM64 yêu cầu Debian 12 (bookworm) hoặc Ubuntu 22.04/24.04."
+                        .into(),
+                );
+            }
             let (repo_url, component) = match (distro, codename) {
                 ("debian", "bookworm" | "bullseye") => (
                     format!("https://repo.mongodb.org/apt/debian {codename}/mongodb-org/8.0"),
@@ -565,17 +571,48 @@ pub fn install_host_runtime(kind: &str, version: &str, real: bool) -> Result<Str
                     ));
                 }
             };
-            let script = format!(
-                "set -e; \
-                 DEBIAN_FRONTEND=noninteractive apt-get update -y -q && \
-                 DEBIAN_FRONTEND=noninteractive apt-get install -y -q curl gnupg ca-certificates && \
-                 curl -fsSL https://www.mongodb.org/static/pgp/server-8.0.asc | gpg --batch --yes --dearmor -o /usr/share/keyrings/mongodb-server-8.0.gpg && \
-                 echo 'deb [ signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] {repo_url} {component}' > /etc/apt/sources.list.d/mongodb-org-8.0.list && \
-                 DEBIAN_FRONTEND=noninteractive apt-get update -y -q && \
-                 DEBIAN_FRONTEND=noninteractive apt-get install -y -q mongodb-org && \
-                 systemctl daemon-reload && \
-                 systemctl enable --now mongod"
-            );
+            let script = if arch_raw == "aarch64" && distro == "debian" && codename == "bookworm" {
+                format!(
+                    "set -e; \
+                     DEBIAN_FRONTEND=noninteractive apt-get update -y -q && \
+                     DEBIAN_FRONTEND=noninteractive apt-get install -y -q curl gnupg ca-certificates libcurl4 libssl3 && \
+                     curl -fsSL https://www.mongodb.org/static/pgp/server-8.0.asc | gpg --batch --yes --dearmor -o /usr/share/keyrings/mongodb-server-8.0.gpg && \
+                     echo 'deb [ signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] {repo_url} {component}' > /etc/apt/sources.list.d/mongodb-org-8.0.list && \
+                     DEBIAN_FRONTEND=noninteractive apt-get update -y -q && \
+                     DEBIAN_FRONTEND=noninteractive apt-get install -y -q mongodb-mongosh && \
+                     if [ ! -x /usr/local/bin/mongod ] && [ ! -x /usr/bin/mongod ]; then \
+                       TMP=$(mktemp); trap 'rm -f \"$TMP\"' EXIT; \
+                       curl -fsSL --proto '=https' --tlsv1.2 https://fastdl.mongodb.org/linux/mongodb-linux-aarch64-ubuntu2204-8.0.4.tgz -o \"$TMP\"; \
+                       tar --wildcards --strip-components=2 -xzf \"$TMP\" -C /usr/local/bin '*/bin/mongod'; \
+                       chmod 0755 /usr/local/bin/mongod; \
+                     fi; \
+                     id -u mongodb >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin mongodb; \
+                     install -d -o mongodb -g mongodb -m 0750 /var/lib/mongodb /var/log/mongodb; \
+                     if [ ! -f /etc/mongod.conf ]; then \
+                       printf 'storage:\\n  dbPath: /var/lib/mongodb\\nsystemLog:\\n  destination: file\\n  logAppend: true\\n  path: /var/log/mongodb/mongod.log\\nnet:\\n  port: 27017\\n  bindIp: 127.0.0.1\\n' > /etc/mongod.conf; \
+                       chmod 0644 /etc/mongod.conf; \
+                     fi; \
+                     if [ ! -f /etc/systemd/system/mongod.service ]; then \
+                       MONGOD_BIN=$(command -v mongod || echo /usr/local/bin/mongod); \
+                       printf '[Unit]\\nDescription=MongoDB Database Server\\nAfter=network-online.target\\nWants=network-online.target\\n\\n[Service]\\nUser=mongodb\\nGroup=mongodb\\nExecStart=%s --config /etc/mongod.conf\\nRestart=on-failure\\nLimitNOFILE=64000\\n\\n[Install]\\nWantedBy=multi-user.target\\n' \"$MONGOD_BIN\" > /etc/systemd/system/mongod.service; \
+                       chmod 0644 /etc/systemd/system/mongod.service; \
+                     fi; \
+                     systemctl daemon-reload && \
+                     systemctl enable --now mongod"
+                )
+            } else {
+                format!(
+                    "set -e; \
+                     DEBIAN_FRONTEND=noninteractive apt-get update -y -q && \
+                     DEBIAN_FRONTEND=noninteractive apt-get install -y -q curl gnupg ca-certificates && \
+                     curl -fsSL https://www.mongodb.org/static/pgp/server-8.0.asc | gpg --batch --yes --dearmor -o /usr/share/keyrings/mongodb-server-8.0.gpg && \
+                     echo 'deb [ signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] {repo_url} {component}' > /etc/apt/sources.list.d/mongodb-org-8.0.list && \
+                     DEBIAN_FRONTEND=noninteractive apt-get update -y -q && \
+                     DEBIAN_FRONTEND=noninteractive apt-get install -y -q mongodb-org && \
+                     systemctl daemon-reload && \
+                     systemctl enable --now mongod"
+                )
+            };
             run_shell_checked(&script)?;
             Ok("Đã cài đặt & bật MongoDB 8.0".to_string())
         }

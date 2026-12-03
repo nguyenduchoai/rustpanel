@@ -1542,12 +1542,30 @@ pub fn remove_site_transactional(
     }
     logs.push(format!("Removed Nginx & WAF configs for '{}'", site.name));
 
-    if purge_files
-        && crate::site_binding::managed_layout(site)
-        && Path::new(&site.root_dir).exists()
-    {
-        crate::release_source::purge(site)?;
-        logs.push(format!("Purged site directory {}", site.root_dir));
+    if purge_files && crate::site_binding::managed_layout(site) {
+        if Path::new(&site.root_dir).exists() {
+            crate::release_source::purge(site)?;
+            logs.push(format!("Purged site directory {}", site.root_dir));
+        }
+        let log_dir = format!("/var/log/mpn/sites/{}", site.name);
+        if fs::symlink_metadata(&log_dir).is_ok_and(|m| m.is_dir()) {
+            let _ = fs::remove_dir_all(&log_dir);
+        }
+        let expected_home = format!("/home/{}", site.system_user);
+        if site.system_user.starts_with("site_")
+            && site.root_dir == format!("{expected_home}/www")
+        {
+            let _ = Command::new("pkill")
+                .args(["-TERM", "-u", &site.system_user])
+                .status();
+            if crate::root_helper::lookup_uid(&site.system_user).is_some() {
+                let _ = Command::new("userdel").arg(&site.system_user).output();
+            }
+            if fs::symlink_metadata(&expected_home).is_ok_and(|m| m.is_dir()) {
+                fs::remove_dir_all(&expected_home).map_err(|e| e.to_string())?;
+                logs.push(format!("Removed managed home directory {expected_home}"));
+            }
+        }
     }
 
     Ok(logs)
