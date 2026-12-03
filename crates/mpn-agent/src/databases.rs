@@ -135,12 +135,35 @@ fn run_mongo_js(bin: &str, js: &str) -> Result<String, String> {
         let bootstrap = "const __rpConn = new Mongo(process.env.RP_MONGO_URI || \"mongodb://127.0.0.1:27017\");\n\
                          const db = __rpConn.getDB(\"admin\");\n";
         let script = format!("{bootstrap}{js}");
-        return run_sql_stdin_env(
-            bin,
-            &["--quiet", "--norc", "--nodb"],
-            &[("RP_MONGO_URI", target_uri)],
-            &script,
-        );
+        // Executing from a 0600 temp file keeps credentials out of argv and disables REPL prompts.
+        let mut tmp = tempfile::Builder::new()
+            .prefix("rp-mongo-")
+            .suffix(".js")
+            .tempfile()
+            .map_err(|e| format!("Không tạo được tệp tạm MongoDB: {e}"))?;
+        tmp.write_all(script.as_bytes())
+            .and_then(|_| tmp.flush())
+            .map_err(|e| format!("Không ghi được script MongoDB: {e}"))?;
+        let script_path = tmp
+            .path()
+            .to_str()
+            .ok_or_else(|| "Đường dẫn script MongoDB không hợp lệ.".to_string())?;
+        let out = Command::new(bin)
+            .args(["--quiet", "--norc", "--nodb", script_path])
+            .env("RP_MONGO_URI", target_uri)
+            .output()
+            .map_err(|e| format!("Không chạy được `{bin}`: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let msg = if !stderr.is_empty() { stderr } else { stdout };
+            return Err(if msg.is_empty() {
+                format!("Lệnh `{bin}` thất bại (mã {:?}).", out.status.code())
+            } else {
+                msg
+            });
+        }
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     if uri.is_some() {
         return Err("Để dùng MongoDB với xác thực (--auth), hãy cài đặt mongosh.".into());
