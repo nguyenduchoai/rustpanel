@@ -289,6 +289,23 @@ pub(crate) fn authorize(site: &SiteConfig, deploy: bool) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn remove_binding(site: &SiteConfig) -> Result<(), String> {
+    if !mpn_protocol::site::is_valid_site_name(&site.name) {
+        return Err("Invalid site name".into());
+    }
+    let registry = Path::new(REGISTRY);
+    if !registry.exists() {
+        return Ok(());
+    }
+    secure_parent(registry)?;
+    let record = registry.join(format!("{}.json", site.name));
+    match fs::remove_file(record) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 pub(crate) fn registered_root(site: &str) -> Result<Option<(String, String)>, String> {
     if !mpn_protocol::site::is_valid_site_name(site) {
         return Err("Invalid site name".into());

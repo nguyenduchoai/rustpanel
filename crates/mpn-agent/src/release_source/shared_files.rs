@@ -11,6 +11,9 @@ pub(crate) fn file_location(root: &Path, name: &str) -> Result<(PathBuf, String)
 }
 
 pub(crate) fn release_file_location(root: &Path, live: &Path, name: &str) -> Result<(PathBuf, String), String> {
+    if name == "." || name.is_empty() {
+        return Ok((live.to_owned(), ".".to_owned()));
+    }
     if live == root {
         return Ok((live.to_owned(), name.to_owned()));
     }

@@ -1,3 +1,15 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SiteFileEntry {
+    pub name: String,
+    pub rel_path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mode: String,
+    pub modified: Option<String>,
+}
+
 /// Conventional database and runtime credential files need private access even
 /// when an older Cloud snapshot labels them world-readable.
 pub fn is_site_credential_file(rel_path: &str) -> bool {
@@ -61,9 +73,13 @@ pub fn is_safe_site_relative_file_path(rel_path: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
 }
 
+pub fn is_safe_site_relative_dir(rel_dir: &str) -> bool {
+    rel_dir.is_empty() || is_safe_site_relative_file_path(rel_dir)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::site_file_permissions;
+    use super::{is_safe_site_relative_dir, site_file_permissions};
 
     #[test]
     fn recognized_database_configs_never_get_world_permissions() {
@@ -85,5 +101,17 @@ mod tests {
         for name in ["public.txt", "styles/compose.css", "scripts/compose.sh"] {
             assert_eq!(site_file_permissions(name, "0644"), Some("0644"));
         }
+    }
+
+    #[test]
+    fn safe_site_relative_dir_validation() {
+        assert!(is_safe_site_relative_dir(""));
+        assert!(is_safe_site_relative_dir("public"));
+        assert!(is_safe_site_relative_dir("app/config"));
+        assert!(!is_safe_site_relative_dir("/"));
+        assert!(!is_safe_site_relative_dir(".."));
+        assert!(!is_safe_site_relative_dir(".git"));
+        assert!(!is_safe_site_relative_dir("a/../b"));
+        assert!(!is_safe_site_relative_dir("public/"));
     }
 }

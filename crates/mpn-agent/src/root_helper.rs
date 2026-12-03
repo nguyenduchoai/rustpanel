@@ -8,7 +8,8 @@
 
 use crate::{
     control_site_service_exec, delete_site_file_safe, is_real_system_execution,
-    remove_site_transactional, security, write_site_file_safe,
+    list_site_files_safe, read_site_file_safe, remove_site_transactional, security,
+    write_site_file_safe,
 };
 use mpn_protocol::{RootRequest, RootResponse, ROOT_SOCKET_MAX_REQUEST_BYTES};
 use std::collections::BTreeSet;
@@ -245,6 +246,143 @@ pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
                 Err(e) => RootResponse::err(e),
             }
         }
+        RootRequest::ListSiteFiles {
+            site,
+            rel_dir,
+            owner_id,
+        } => {
+            if let Err(e) = site.validate() {
+                return RootResponse::err(format!("SiteConfig bị từ chối: {e}"));
+            }
+            if let Err(e) =
+                crate::local_ownership::authorize(&site, owner_id.map(|id| (id, false)), false)
+            {
+                return RootResponse::err(e);
+            }
+            match list_site_files_safe(&site, &rel_dir, is_real_system_execution()) {
+                Ok(entries) => RootResponse {
+                    ok: true,
+                    message: "files".into(),
+                    logs: vec![],
+                    data: serde_json::to_value(entries).ok(),
+                },
+                Err(e) => RootResponse::err(e),
+            }
+        }
+        RootRequest::ReadSiteFile {
+            site,
+            rel_path,
+            owner_id,
+        } => {
+            if let Err(e) = site.validate() {
+                return RootResponse::err(format!("SiteConfig bị từ chối: {e}"));
+            }
+            if let Err(e) =
+                crate::local_ownership::authorize(&site, owner_id.map(|id| (id, false)), false)
+            {
+                return RootResponse::err(e);
+            }
+            match read_site_file_safe(&site, &rel_path, is_real_system_execution()) {
+                Ok((content, sha256, size)) => RootResponse {
+                    ok: true,
+                    message: "file".into(),
+                    logs: vec![],
+                    data: Some(serde_json::json!({
+                        "rel_path": rel_path,
+                        "content": content,
+                        "sha256": sha256,
+                        "size": size,
+                    })),
+                },
+                Err(e) => RootResponse::err(e),
+            }
+        }
+        RootRequest::SiteLogs {
+            site,
+            log_kind,
+            tail,
+            owner_id,
+        } => {
+            if let Err(e) = site.validate() {
+                return RootResponse::err(format!("SiteConfig bị từ chối: {e}"));
+            }
+            if let Some(owner) = owner_id {
+                if let Err(e) = crate::local_ownership::check_backup_owner(&site.name, owner) {
+                    return RootResponse::err(e);
+                }
+            }
+            match crate::site_logs::read_site_logs(
+                &site,
+                log_kind,
+                tail,
+                is_real_system_execution(),
+            ) {
+                Ok(data) => RootResponse {
+                    ok: true,
+                    message: "OK".into(),
+                    logs: vec![],
+                    data: Some(data),
+                },
+                Err(e) => RootResponse::err(e),
+            }
+        }
+        RootRequest::Database { op } => {
+            let mutating = !matches!(op, mpn_protocol::DatabaseOp::Overview);
+            if mutating && !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            let _guard = if mutating {
+                Some(exec_lock.lock().unwrap_or_else(|p| p.into_inner()))
+            } else {
+                None
+            };
+            match crate::databases::execute_database_op(&op, is_real_system_execution()) {
+                Ok(data) => RootResponse {
+                    ok: true,
+                    message: data
+                        .get("message")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("OK")
+                        .to_string(),
+                    logs: vec![],
+                    data: Some(data),
+                },
+                Err(e) => RootResponse::err(e),
+            }
+        }
+        RootRequest::Cron { op } => {
+            let mutating = !matches!(op, mpn_protocol::CronOp::List);
+            if mutating && !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            let _guard = if mutating {
+                Some(exec_lock.lock().unwrap_or_else(|p| p.into_inner()))
+            } else {
+                None
+            };
+            match crate::cron::execute_cron_op(&op, is_real_system_execution()) {
+                Ok(data) => RootResponse {
+                    ok: true,
+                    message: data
+                        .get("message")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("OK")
+                        .to_string(),
+                    logs: vec![],
+                    data: Some(data),
+                },
+                Err(e) => RootResponse::err(e),
+            }
+        }
+        RootRequest::ListRuntimes => {
+            let items = crate::runtime_installer::list_host_runtimes();
+            RootResponse {
+                ok: true,
+                message: "runtimes".into(),
+                logs: vec![],
+                data: serde_json::to_value(items).ok(),
+            }
+        }
         RootRequest::Security { op } => {
             let mutating = !matches!(op, mpn_protocol::SecurityOp::Overview);
             if mutating && !is_real_system_execution() {
@@ -314,7 +452,19 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
     let result = (|| -> Result<RootResponse, String> {
         let (cmd, local) = match cmd {
             RootRequest::LocalSiteCommand { owner_id, create, command } => {
-                if !matches!(command.as_ref(), RootRequest::DeploySite { dotenv_content: None, dotenv_expected_sha256: None, .. } | RootRequest::ControlSiteService { .. } | RootRequest::RecoverLocalSite { .. } | RootRequest::ImportLocalSite { .. }) {
+                if !matches!(
+                    command.as_ref(),
+                    RootRequest::DeploySite {
+                        dotenv_content: None,
+                        dotenv_expected_sha256: None,
+                        ..
+                    } | RootRequest::ControlSiteService { .. }
+                        | RootRequest::RecoverLocalSite { .. }
+                        | RootRequest::ImportLocalSite { .. }
+                        | RootRequest::RemoveSite { .. }
+                        | RootRequest::WriteSiteFile { .. }
+                        | RootRequest::DeleteSiteFile { .. }
+                ) {
                     return Err("Unsupported local site command".into());
                 }
                 (command.as_ref(), Some((*owner_id, *create)))
@@ -400,6 +550,12 @@ fn apply_site_command(cmd: &RootRequest) -> RootResponse {
             }
             RootRequest::RemoveSite { purge_files, .. } => {
                 remove_site_transactional(site, *purge_files, true)?;
+                if *purge_files {
+                    crate::site_binding::remove_binding(site)?;
+                }
+                if let Some((owner, _)) = local {
+                    crate::local_ownership::release_claim(&site.name, owner)?;
+                }
                 (
                     "Site removed".into(),
                     Some(serde_json::json!({"site_health":"removed"})),

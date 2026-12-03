@@ -77,6 +77,13 @@ impl SiteManager {
         self.store.directory()
     }
 
+    pub(crate) fn site_config(&self, name: &str) -> Result<(Uuid, SiteConfig), SiteError> {
+        self.store.read(|registry| {
+            let entry = registry.sites.get(name).ok_or_else(SiteError::missing)?;
+            Ok((entry.owner_id, entry.config.clone()))
+        })
+    }
+
     pub(crate) fn backup_sources(&self) -> Result<Vec<String>, SiteError> {
         self.store.read(|registry| {
             Ok(registry
@@ -247,6 +254,138 @@ impl SiteManager {
         self.result(&name, id).await
     }
 
+    pub async fn update(
+        &self,
+        name: &str,
+        patch: SiteUpdatePatch,
+        request_key: Option<Uuid>,
+    ) -> Result<SiteSummary, SiteError> {
+        validate_key(request_key)?;
+        let id = self.store.update(|state| {
+            let entry = state.sites.get(name).ok_or_else(SiteError::missing)?;
+            let mut candidate = entry.config.clone();
+            apply_site_patch(&mut candidate, &patch)?;
+            local_site::validate(&candidate).map_err(|e| SiteError::new(400, e))?;
+            if self.protects_panel(&candidate) {
+                return Err(SiteError::new(
+                    409,
+                    "Tên miền hoặc cổng đã dành cho panel quản trị.",
+                ));
+            }
+            if let Some((prev_entry, op)) = state.by_request(request_key) {
+                return if prev_entry.config.name == name
+                    && op.action == Action::Update
+                    && op.target_config.as_ref() == Some(&candidate)
+                {
+                    Ok((op.id, false))
+                } else {
+                    Err(SiteError::key_conflict())
+                };
+            }
+            if entry.last().progress.unresolved() {
+                return Err(SiteError::new(
+                    409,
+                    "Site còn thao tác chờ hoặc cần đối chiếu biên nhận.",
+                ));
+            }
+            if !entry.deployed() {
+                return Err(SiteError::new(
+                    409,
+                    "Cần triển khai site thành công trước khi sửa cấu hình.",
+                ));
+            }
+            check_conflicts_except(state, &candidate, Some(name))?;
+            let entry = state.sites.get_mut(name).ok_or_else(SiteError::missing)?;
+            let mut op = Operation::new(Action::Update, request_key, false);
+            op.target_config = Some(candidate);
+            let id = op.id;
+            entry.operations.push(op);
+            Ok((id, true))
+        })?;
+        self.result(name, id).await
+    }
+
+    pub async fn delete(
+        &self,
+        name: &str,
+        purge_files: bool,
+        request_key: Option<Uuid>,
+    ) -> Result<serde_json::Value, SiteError> {
+        validate_key(request_key)?;
+        let (id, was_never_deployed) = self.store.update(|state| {
+            if let Some((entry, op)) = state.by_request(request_key) {
+                return if entry.config.name == name
+                    && op.action == Action::Delete
+                    && op.purge_files == purge_files
+                {
+                    Ok(((op.id, !entry.deployed()), false))
+                } else {
+                    Err(SiteError::key_conflict())
+                };
+            }
+            let entry = state.sites.get_mut(name).ok_or_else(SiteError::missing)?;
+            if entry.last().progress.unresolved() {
+                return Err(SiteError::new(
+                    409,
+                    "Site còn thao tác chờ hoặc cần đối chiếu biên nhận.",
+                ));
+            }
+            let never_deployed = !entry.deployed();
+            let mut op = Operation::new(Action::Delete, request_key, false);
+            op.purge_files = purge_files;
+            let id = op.id;
+            entry.operations.push(op);
+            Ok(((id, never_deployed), true))
+        })?;
+        self.drive(name, id).await?;
+
+        let remaining = self.store.read(|state| {
+            Ok(state
+                .sites
+                .get(name)
+                .map(|entry| (entry.last().progress, entry.summary(entry.last()))))
+        })?;
+
+        match remaining {
+            None => Ok(serde_json::json!({
+                "name": name,
+                "status": "removed",
+                "deleted": true,
+                "purge_files": purge_files,
+                "message": "Root helper đã xoá website khỏi VPS.",
+                "operation_id": id,
+            })),
+            Some((records::Progress::HostConflict, _)) if was_never_deployed => {
+                // If an initial deploy failed before claiming a local ownership record on the VPS,
+                // allow removing the dead registry entry cleanly.
+                self.store.update(|state| {
+                    state.sites.remove(name);
+                    state.inbox.push(
+                        crate::settings::Category::Website,
+                        Some(id),
+                        format!("{name} · Đã xoá bản ghi website lỗi chưa triển khai."),
+                    );
+                    Ok(((), true))
+                })?;
+                Ok(serde_json::json!({
+                    "name": name,
+                    "status": "removed",
+                    "deleted": true,
+                    "purge_files": purge_files,
+                    "message": "Đã xoá bản ghi website lỗi chưa triển khai.",
+                    "operation_id": id,
+                }))
+            }
+            Some((_, summary)) => {
+                if summary.status == "failed" {
+                    return Err(SiteError::new(422, summary.message));
+                }
+                serde_json::to_value(summary)
+                    .map_err(|_| SiteError::new(500, "Không tuần tự hóa được trạng thái xoá site."))
+            }
+        }
+    }
+
     pub async fn action(
         &self,
         name: &str,
@@ -330,12 +469,119 @@ fn validate_key(key: Option<Uuid>) -> Result<(), SiteError> {
     }
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteUpdatePatch {
+    pub hostnames: Option<Vec<String>>,
+    pub ssl_mode: Option<mpn_protocol::SslMode>,
+    pub memory_mb: Option<u32>,
+    pub spa_fallback: Option<bool>,
+    pub pass_websocket: Option<bool>,
+    pub git_branch: Option<String>,
+}
+
+fn apply_site_patch(candidate: &mut SiteConfig, patch: &SiteUpdatePatch) -> Result<(), SiteError> {
+    if let Some(hosts) = &patch.hostnames {
+        let mut normalized = Vec::new();
+        for h in hosts {
+            let clean = h.trim().trim_end_matches('.').to_ascii_lowercase();
+            if clean.is_empty() {
+                continue;
+            }
+            if !normalized.contains(&clean) {
+                normalized.push(clean);
+            }
+        }
+        if normalized.is_empty() || normalized.len() > 10 {
+            return Err(SiteError::new(400, "Cần từ 1 đến 10 tên miền hợp lệ."));
+        }
+        candidate.hostnames = normalized;
+    }
+    if let Some(ssl_mode) = &patch.ssl_mode {
+        match ssl_mode {
+            mpn_protocol::SslMode::None | mpn_protocol::SslMode::LetsEncrypt => {
+                candidate.ssl_mode = ssl_mode.clone();
+            }
+            mpn_protocol::SslMode::Custom => {
+                return Err(SiteError::new(
+                    400,
+                    "Chế độ chứng chỉ tuỳ chỉnh chưa hỗ trợ chỉnh sửa từ giao diện này.",
+                ));
+            }
+        }
+    }
+    if let Some(mem) = patch.memory_mb {
+        match &mut candidate.runtime {
+            mpn_protocol::RuntimeConfig::Node { memory_mb, .. }
+            | mpn_protocol::RuntimeConfig::Python { memory_mb, .. }
+            | mpn_protocol::RuntimeConfig::Go { memory_mb, .. }
+            | mpn_protocol::RuntimeConfig::Rust { memory_mb, .. } => {
+                *memory_mb = mem;
+            }
+            _ => {
+                return Err(SiteError::new(
+                    400,
+                    "Loại website này không hỗ trợ giới hạn RAM dịch vụ.",
+                ));
+            }
+        }
+    }
+    if let Some(spa) = patch.spa_fallback {
+        match &mut candidate.runtime {
+            mpn_protocol::RuntimeConfig::Static { spa_fallback } => {
+                *spa_fallback = spa;
+            }
+            _ => {
+                return Err(SiteError::new(
+                    400,
+                    "Chỉ website tĩnh mới hỗ trợ cấu hình SPA fallback.",
+                ));
+            }
+        }
+    }
+    if let Some(ws) = patch.pass_websocket {
+        match &mut candidate.runtime {
+            mpn_protocol::RuntimeConfig::Proxy { pass_websocket, .. } => {
+                *pass_websocket = ws;
+            }
+            _ => {
+                return Err(SiteError::new(
+                    400,
+                    "Chỉ Reverse Proxy mới hỗ trợ cấu hình WebSocket.",
+                ));
+            }
+        }
+    }
+    if let Some(branch) = &patch.git_branch {
+        if candidate.codebase.git_repo_url.is_none() {
+            return Err(SiteError::new(
+                400,
+                "Website này không dùng kho mã nguồn Git.",
+            ));
+        }
+        candidate.codebase.git_branch = branch.trim().to_string();
+    }
+    Ok(())
+}
+
 fn check_conflicts(state: &Registry, site: &SiteConfig) -> Result<(), SiteError> {
     if state.sites.contains_key(&site.name) {
         return Err(SiteError::new(409, "Tên site đã được sử dụng."));
     }
+    check_conflicts_except(state, site, None)
+}
+
+fn check_conflicts_except(
+    state: &Registry,
+    site: &SiteConfig,
+    ignore_name: Option<&str>,
+) -> Result<(), SiteError> {
     let port = local_site::service_port(site);
-    for other in state.sites.values().map(|s| &s.config) {
+    for (other_name, entry) in &state.sites {
+        if ignore_name == Some(other_name.as_str()) {
+            continue;
+        }
+        let other = &entry.config;
         if other.hostnames.iter().any(|h| site.hostnames.contains(h)) {
             return Err(SiteError::new(409, "Tên miền đã gắn với site khác."));
         }

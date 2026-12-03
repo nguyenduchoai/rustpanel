@@ -9,6 +9,8 @@ use uuid::Uuid;
 pub(super) enum Action {
     Create,
     Redeploy,
+    Update,
+    Delete,
     EnableHttps,
     Start,
     Stop,
@@ -40,6 +42,7 @@ pub(super) enum Progress {
     InvalidReceipt,
     Running,
     Stopped,
+    Removed,
     Failed,
     HostConflict,
     HealthFailed,
@@ -71,6 +74,7 @@ impl Progress {
         match self {
             Self::Running => "running",
             Self::Stopped => "stopped",
+            Self::Removed => "removed",
             s if s.pending() => "pending",
             s if s.unresolved() => "unknown",
             _ => "failed",
@@ -88,6 +92,7 @@ impl Progress {
             Self::InvalidReceipt => "Biên nhận thiếu kết quả phù hợp. Cần kiểm tra root helper và trạng thái site.",
             Self::Running => "Root helper đã xác minh vhost và phản hồi HTTP của site.",
             Self::Stopped => "Root helper đã xác nhận dừng site.",
+            Self::Removed => "Root helper đã xoá website khỏi VPS.",
             Self::Failed => "Root helper thực hiện không thành công. Dùng mã thao tác để tra biên nhận trên VPS.",
             Self::HostConflict => "Tên, tài khoản, vhost hoặc cổng đã được sử dụng trên VPS. Xem biên nhận để xác định mục bị trùng.",
             Self::HealthFailed => "Site chưa vượt qua kiểm tra HTTP. Kiểm tra nội dung, dịch vụ ứng dụng và tên miền.",
@@ -110,6 +115,10 @@ pub(super) struct Operation {
     pub claim: bool,
     pub progress: Progress,
     pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_config: Option<SiteConfig>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub purge_files: bool,
 }
 
 impl Operation {
@@ -123,6 +132,8 @@ impl Operation {
             claim,
             progress: Progress::Queued,
             updated_at: Utc::now(),
+            target_config: None,
+            purge_files: false,
         }
     }
 }
@@ -163,6 +174,25 @@ impl Entry {
     }
 
     pub(super) fn summary(&self, op: &Operation) -> SiteSummary {
+        let (memory_mb, spa_fallback, pass_websocket) = match &self.config.runtime {
+            mpn_protocol::RuntimeConfig::Static { spa_fallback } => {
+                (None, Some(*spa_fallback), None)
+            }
+            mpn_protocol::RuntimeConfig::Proxy { pass_websocket, .. } => {
+                (None, None, Some(*pass_websocket))
+            }
+            mpn_protocol::RuntimeConfig::Node { memory_mb, .. }
+            | mpn_protocol::RuntimeConfig::Python { memory_mb, .. }
+            | mpn_protocol::RuntimeConfig::Go { memory_mb, .. }
+            | mpn_protocol::RuntimeConfig::Rust { memory_mb, .. } => (Some(*memory_mb), None, None),
+            mpn_protocol::RuntimeConfig::Php { .. } => (None, None, None),
+        };
+        let git_branch = self
+            .config
+            .codebase
+            .git_repo_url
+            .as_ref()
+            .map(|_| self.config.codebase.git_branch.clone());
         SiteSummary {
             name: self.config.name.clone(),
             hostname: self.config.hostnames[0].clone(),
@@ -177,6 +207,10 @@ impl Entry {
             },
             imported: self.import_job.is_some(),
             ssl_mode: self.config.ssl_mode.clone(),
+            memory_mb,
+            git_branch,
+            spa_fallback,
+            pass_websocket,
             status: op.progress.status(),
             message: op.progress.message(),
             last_action: op.action,
@@ -195,6 +229,14 @@ pub struct SiteSummary {
     pub root_dir: String,
     pub imported: bool,
     pub ssl_mode: SslMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spa_fallback: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pass_websocket: Option<bool>,
     pub status: &'static str,
     pub message: &'static str,
     last_action: Action,
@@ -262,7 +304,13 @@ impl Registry {
                             .is_none_or(|k| !k.is_nil() && requests.insert(k))
                         && (n + 1 == entry.operations.len() || !op.progress.unresolved())
                         && (op.progress != Progress::Stopped || op.action == Action::Stop)
-                        && (op.progress != Progress::Running || op.action != Action::Stop)
+                        && (op.progress != Progress::Removed || op.action == Action::Delete)
+                        && (op.progress != Progress::Running
+                            || !matches!(op.action, Action::Stop | Action::Delete))
+                        && op
+                            .target_config
+                            .as_ref()
+                            .is_none_or(|cfg| cfg.name == *name && local_site::validate(cfg).is_ok())
                 })
         })
     }

@@ -71,6 +71,37 @@ fn vhost_conflicts(config: &str, hosts: &[String], port: Option<u16>) -> bool {
     })
 }
 
+fn check_unmanaged_nginx_conflicts(hosts: &[String], port: Option<u16>) -> Result<(), String> {
+    if hosts.is_empty() && port.is_none() {
+        return Ok(());
+    }
+    let result = Command::new("nginx")
+        .arg("-T")
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !result.status.success() {
+        return Err("Check the existing Nginx configuration before modifying virtual hosts".into());
+    }
+    if vhost_conflicts(&String::from_utf8_lossy(&result.stdout), hosts, port) {
+        return Err(
+            "Hostname or application port already belongs to an active Nginx virtual host".into(),
+        );
+    }
+    for entry in fs::read_dir("/etc/nginx/conf.d").map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().is_some_and(|e| e == "stopped")
+            && vhost_conflicts(
+                &fs::read_to_string(path).map_err(|e| e.to_string())?,
+                hosts,
+                port,
+            )
+        {
+            return Err("Hostname or port belongs to a stopped website".into());
+        }
+    }
+    Ok(())
+}
+
 fn ensure_new_site(site: &SiteConfig) -> Result<(), String> {
     let vhost = format!("/etc/nginx/conf.d/{}.conf", site.name);
     let mut paths = vec![
@@ -98,34 +129,7 @@ fn ensure_new_site(site: &SiteConfig) -> Result<(), String> {
     if crate::root_helper::lookup_uid(&site.system_user).is_some() {
         return Err("Linux account already exists".into());
     }
-    let result = Command::new("nginx")
-        .arg("-T")
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !result.status.success() {
-        return Err("Check the existing Nginx configuration before creating a site".into());
-    }
-    if vhost_conflicts(
-        &String::from_utf8_lossy(&result.stdout),
-        &site.hostnames,
-        local_site::service_port(site),
-    ) {
-        return Err(
-            "Hostname or application port already belongs to an active Nginx virtual host".into(),
-        );
-    }
-    for entry in fs::read_dir("/etc/nginx/conf.d").map_err(|e| e.to_string())? {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        if path.extension().is_some_and(|e| e == "stopped")
-            && vhost_conflicts(
-                &fs::read_to_string(path).map_err(|e| e.to_string())?,
-                &site.hostnames,
-                local_site::service_port(site),
-            )
-        {
-            return Err("Hostname or port belongs to a stopped website".into());
-        }
-    }
+    check_unmanaged_nginx_conflicts(&site.hostnames, local_site::service_port(site))?;
     if let Some(port) = site.runtime.internal_port() {
         let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
         if TcpStream::connect_timeout(&addr.into(), Duration::from_millis(300)).is_ok() {
@@ -133,6 +137,23 @@ fn ensure_new_site(site: &SiteConfig) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn added_hostnames(previous: &[String], next: &[String]) -> Vec<String> {
+    next.iter()
+        .filter(|h| !previous.iter().any(|old| old.eq_ignore_ascii_case(h)))
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn release_claim(name: &str, owner: Uuid) -> Result<(), String> {
+    check_backup_owner(name, owner)?;
+    let claim_path = Path::new(CLAIMS).join(format!("{name}.json"));
+    match fs::remove_file(claim_path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Reading history also requires a claim, even if the site's application or DB is offline.
@@ -189,6 +210,8 @@ pub(crate) fn authorize(
     }
     let port = local_site::service_port(site);
     let mut registered = false;
+    let mut updated_claim: Option<Claim> = None;
+    let mut added_hosts: Vec<String> = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         if path.extension().is_none_or(|e| e != "json") {
@@ -199,10 +222,22 @@ pub(crate) fn authorize(
         if claim.name == site.name {
             if local.map(|x| x.0) != Some(claim.owner)
                 || claim.user != site.system_user
-                || claim.hosts != site.hostnames
                 || claim.port != port
             {
                 return Err("Website is managed by a different owner or configuration".into());
+            }
+            if claim.hosts != site.hostnames {
+                if !deploy || local.is_none_or(|(_, create)| create) {
+                    return Err("Website is managed by a different owner or configuration".into());
+                }
+                added_hosts = added_hostnames(&claim.hosts, &site.hostnames);
+                updated_claim = Some(Claim {
+                    owner: claim.owner,
+                    name: claim.name,
+                    user: claim.user,
+                    hosts: site.hostnames.clone(),
+                    port: claim.port,
+                });
             }
             registered = true;
         } else if claim.user == site.system_user
@@ -214,6 +249,14 @@ pub(crate) fn authorize(
         {
             return Err("Hostname, port or account belongs to another local website".into());
         }
+    }
+    if let Some(next_claim) = updated_claim {
+        if !added_hosts.is_empty() {
+            check_unmanaged_nginx_conflicts(&added_hosts, None)?;
+        }
+        let payload = serde_json::to_vec(&next_claim).map_err(|e| e.to_string())?;
+        crate::atomic_file::replace(&dir.join(format!("{}.json", site.name)), &payload, 0o600)
+            .map_err(|e| e.to_string())?;
     }
     if registered || local.is_none() {
         return Ok(());
@@ -256,5 +299,14 @@ mod tests {
             &["ignore.test".into(), "demo.other.test".into()],
             None
         ));
+    }
+
+    #[test]
+    fn added_hostnames_detects_new_domains_case_insensitively() {
+        let prev = vec!["app.example.com".to_string()];
+        let next = vec!["APP.example.com".to_string(), "www.example.com".to_string()];
+        assert_eq!(added_hostnames(&prev, &next), vec!["www.example.com"]);
+        let config = "server { server_name www.example.com; location / { } }";
+        assert!(vhost_conflicts(config, &added_hostnames(&prev, &next), None));
     }
 }

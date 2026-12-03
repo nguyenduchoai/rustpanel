@@ -1,0 +1,207 @@
+"use strict";
+(() => {
+  const enginesEl = byId("db-engines");
+  const tbody = byId("db-table-body");
+  const emptyEl = byId("db-empty");
+  const credsBox = byId("db-credentials-box");
+  const credsText = byId("db-credentials-text");
+  const createDialog = byId("db-create-dialog");
+  let initialLoaded = false;
+  let busy = false;
+
+  const msg = (text = "", bad = false) => notice("db-notice", text, bad);
+
+  function formatBytes(n) {
+    if (!Number.isFinite(n) || n <= 0) return "0 KB";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / (1024 * 1024)).toFixed(2) + " MB";
+  }
+
+  function showCredentials(text) {
+    credsText.textContent = text;
+    credsBox.hidden = !text;
+  }
+
+  function engineLabel(engine, long = false) {
+    if (engine === "postgres") return "PostgreSQL";
+    if (engine === "mongodb") return "MongoDB";
+    return long ? "MariaDB / MySQL" : "MariaDB";
+  }
+
+  function renderEngines(engines) {
+    enginesEl.replaceChildren();
+    for (const e of engines || []) {
+      const chip = document.createElement("div");
+      chip.className = "status-chip";
+      const label = document.createElement("strong");
+      label.textContent = engineLabel(e.engine, true);
+      const state = document.createElement("span");
+      state.className = "state";
+      state.dataset.tone = e.running ? "good" : e.installed ? "bad" : "neutral";
+      state.textContent = e.running ? "Đang chạy" : e.installed ? "Đã dừng" : "Chưa cài";
+      chip.append(label, state);
+      if (e.version) {
+        const ver = document.createElement("span");
+        ver.className = "muted";
+        ver.textContent = e.version.split(" ").slice(0, 3).join(" ");
+        chip.append(ver);
+      }
+      enginesEl.append(chip);
+    }
+  }
+
+  function renderDatabases(databases) {
+    tbody.replaceChildren();
+    for (const db of databases || []) {
+      const tr = document.createElement("tr");
+      const engTd = document.createElement("td");
+      engTd.textContent = engineLabel(db.engine, false);
+      const nameTd = document.createElement("td");
+      nameTd.className = "mono";
+      nameTd.textContent = db.name;
+      const sizeTd = document.createElement("td");
+      sizeTd.textContent = formatBytes(db.size_bytes);
+      const ownerTd = document.createElement("td");
+      ownerTd.className = "mono";
+      ownerTd.textContent = db.owner || "—";
+      const actTd = document.createElement("td");
+      const wrap = document.createElement("div");
+      wrap.className = "heading-actions";
+
+      const pwBtn = document.createElement("button");
+      pwBtn.type = "button";
+      pwBtn.className = "button secondary btn-sm";
+      pwBtn.textContent = "Đổi mật khẩu";
+      pwBtn.disabled = busy;
+      pwBtn.addEventListener("click", () => handleResetPassword(db));
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "button danger btn-sm";
+      delBtn.textContent = "Xoá";
+      delBtn.disabled = busy;
+      delBtn.addEventListener("click", () => handleDelete(db));
+
+      wrap.append(pwBtn, delBtn);
+      actTd.append(wrap);
+      tr.append(engTd, nameTd, sizeTd, ownerTd, actTd);
+      tbody.append(tr);
+    }
+    emptyEl.hidden = (databases || []).length > 0;
+  }
+
+  async function refreshDatabases() {
+    if (!session) return;
+    const active = session;
+    byId("db-refresh-btn").disabled = true;
+    try {
+      const data = await request("databases", { active });
+      if (session !== active) return;
+      renderEngines(data.engines);
+      renderDatabases(data.databases);
+      msg();
+    } catch (e) {
+      if (session === active) msg(e.message, true);
+    } finally {
+      if (session === active) byId("db-refresh-btn").disabled = false;
+    }
+  }
+
+  async function handleResetPassword(db) {
+    if (!session || busy) return;
+    const defaultUser = db.owner || db.name;
+    const username = window.prompt("Nhập tên user DB cần đặt lại mật khẩu:", defaultUser);
+    if (!username) return;
+    const active = session;
+    busy = true;
+    msg("Đang đặt lại mật khẩu cho " + username + "…");
+    try {
+      const res = await request("databases/password", {
+        active,
+        body: { engine: db.engine, username: username.trim(), password: null, db_name: db.name },
+      });
+      if (session !== active) return;
+      msg(res.message || "Đã cập nhật mật khẩu.");
+      showCredentials(`Engine: ${res.engine} | User: ${res.username} | Password: ${res.password}`);
+    } catch (e) {
+      if (session === active) msg(e.message, true);
+    } finally {
+      busy = false;
+      refreshDatabases();
+    }
+  }
+
+  async function handleDelete(db) {
+    if (!session || busy) return;
+    if (!window.confirm(`Xoá vĩnh viễn database '${db.name}' (${db.engine})?`)) return;
+    const active = session;
+    busy = true;
+    msg("Đang xoá database " + db.name + "…");
+    try {
+      const res = await request("databases/delete", {
+        active,
+        body: { engine: db.engine, db_name: db.name, drop_user: db.owner || null },
+      });
+      if (session !== active) return;
+      msg(res.message || "Đã xoá database.");
+      await refreshDatabases();
+    } catch (e) {
+      if (session === active) msg(e.message, true);
+    } finally {
+      busy = false;
+    }
+  }
+
+  byId("db-create-open").addEventListener("click", () => {
+    notice("db-create-notice");
+    byId("db-create-form").reset();
+    createDialog.showModal();
+    byId("db-name-input").focus();
+  });
+
+  byId("db-create-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!session || busy) return;
+    const active = session;
+    busy = true;
+    byId("db-create-submit").disabled = true;
+    notice("db-create-notice", "Đang tạo database…");
+    try {
+      const res = await request("databases", {
+        active,
+        body: {
+          engine: byId("db-engine-select").value,
+          db_name: byId("db-name-input").value.trim(),
+          username: byId("db-user-input").value.trim(),
+          password: byId("db-pass-input").value.trim() || null,
+        },
+      });
+      if (session !== active) return;
+      createDialog.close();
+      msg(res.message || "Đã tạo database.");
+      showCredentials(`Engine: ${res.engine} | DB: ${res.db_name} | User: ${res.username} | Password: ${res.password}`);
+      await refreshDatabases();
+    } catch (err) {
+      if (session === active) notice("db-create-notice", err.message, true);
+    } finally {
+      busy = false;
+      byId("db-create-submit").disabled = false;
+    }
+  });
+
+  byId("db-refresh-btn").addEventListener("click", refreshDatabases);
+
+  document.addEventListener("rustpanel-overview-loaded", () => {
+    if (!initialLoaded) {
+      initialLoaded = true;
+      refreshDatabases();
+    }
+  });
+  document.addEventListener("rustpanel-session-changed", () => {
+    initialLoaded = false;
+    enginesEl.replaceChildren();
+    tbody.replaceChildren();
+    showCredentials("");
+    msg();
+  });
+})();

@@ -13,6 +13,12 @@
   <script src="/panel/assets/migrations.js" defer></script>
   <script src="/panel/assets/backups.js" defer></script>
   <script src="/panel/assets/recovery.js" defer></script>
+  <script src="/panel/assets/files.js" defer></script>
+  <script src="/panel/assets/databases.js" defer></script>
+  <script src="/panel/assets/cron.js" defer></script>
+  <script src="/panel/assets/docker.js" defer></script>
+  <script src="/panel/assets/security.js" defer></script>
+  <script src="/panel/assets/runtimes.js" defer></script>
 </head>
 <body>
   <noscript>Hãy bật JavaScript để đăng nhập và quản trị VPS bằng RustPanel.</noscript>
@@ -55,7 +61,7 @@
     <header class="topbar">
       <div class="topbar-inner">
         <a href="#overview" class="wordmark"><span class="brand-mark" aria-hidden="true"></span>RustPanel</a>
-        <nav aria-label="Điều hướng bảng quản trị"><a href="#overview">Tổng quan</a><a href="#websites">Website</a></nav>
+        <nav aria-label="Điều hướng bảng quản trị"><a href="#overview">Tổng quan</a><a href="#websites">Website</a><a href="#files">Tệp</a><a href="#databases">Database</a><a href="#cron">Cron</a><a href="#docker">Docker</a><a href="#security">Bảo mật</a><a href="#runtimes">Runtime</a></nav>
         <div class="account"><span id="account-name"></span><button type="button" id="open-settings">Cài đặt<span id="settings-unread"></span></button><button type="button" id="logout">Đăng xuất</button></div>
       </div>
     </header>
@@ -88,6 +94,168 @@
         </div>
       </section>
       <p id="dashboard-status" class="notice" role="status" hidden></p>
+
+      <section id="files" class="module-section" aria-labelledby="files-title">
+        <div class="section-heading">
+          <div><h2 id="files-title">Quản lý Tệp</h2><p class="muted">Duyệt thư mục và chỉnh sửa cấu hình của từng website một cách an toàn.</p></div>
+          <div class="heading-actions"><button type="button" class="button secondary" id="files-new-btn">Tệp mới</button><button type="button" class="button secondary" id="files-refresh-btn">Làm mới</button></div>
+        </div>
+        <div class="panel-card">
+          <div class="toolbar-row">
+            <label class="inline-field">Website<select id="files-site-select"></select></label>
+            <div class="breadcrumb-bar" id="files-breadcrumbs"></div>
+          </div>
+          <p id="files-notice" class="notice" role="status" hidden></p>
+          <div class="file-browser">
+            <div class="file-list-pane">
+              <ul id="files-list" class="item-list" aria-label="Danh sách tệp"></ul>
+              <p id="files-empty" class="empty-inline muted">Chọn một website để xem danh sách tệp.</p>
+            </div>
+            <form id="files-editor-form" class="file-editor-pane form-stack">
+              <div class="form-grid">
+                <label>Đường dẫn tệp<input id="files-path-input" type="text" placeholder=".env hoặc public/index.html" autocomplete="off" spellcheck="false" required></label>
+                <label>Quyền tệp<select id="files-mode-select"><option value="0644">0644 (Thường)</option><option value="0640">0640 (Nhóm web)</option><option value="0600">0600 (Riêng tư)</option><option value="0755">0755 (Thực thi)</option></select></label>
+              </div>
+              <label>Nội dung tệp<textarea id="files-content-input" class="code-editor" rows="12" spellcheck="false" placeholder="Chọn một tệp bên trái hoặc nhập nội dung cho tệp mới…"></textarea></label>
+              <label class="check"><input id="files-restart-check" type="checkbox">Khởi động lại dịch vụ website sau khi lưu</label>
+              <div class="heading-actions">
+                <button type="submit" id="files-save-btn" class="button primary">Lưu tệp</button>
+                <button type="button" id="files-delete-btn" class="button danger" disabled>Xoá tệp</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <section id="databases" class="module-section" aria-labelledby="databases-title">
+        <div class="section-heading">
+          <div><h2 id="databases-title">Cơ sở dữ liệu</h2><p class="muted">Quản lý MariaDB / MySQL, PostgreSQL và MongoDB trực tiếp trên VPS.</p></div>
+          <div class="heading-actions"><button type="button" class="button secondary" id="db-refresh-btn">Làm mới</button><button type="button" class="button primary" id="db-create-open">＋ Tạo database</button></div>
+        </div>
+        <div class="panel-card">
+          <div id="db-engines" class="badge-grid"></div>
+          <p id="db-notice" class="notice" role="status" hidden></p>
+          <div id="db-credentials-box" class="credentials-box" hidden>
+            <strong>Thông tin kết nối vừa tạo / cập nhật (chỉ hiện một lần)</strong>
+            <p id="db-credentials-text" class="mono"></p>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Hệ quản trị</th><th>Tên database</th><th>Dung lượng</th><th>Chủ sở hữu</th><th>Thao tác</th></tr></thead>
+              <tbody id="db-table-body"></tbody>
+            </table>
+          </div>
+          <p id="db-empty" class="empty-inline muted">Chưa có cơ sở dữ liệu người dùng hoặc dịch vụ chưa bật.</p>
+        </div>
+      </section>
+
+      <section id="cron" class="module-section" aria-labelledby="cron-title">
+        <div class="section-heading">
+          <div><h2 id="cron-title">Tác vụ định kỳ (Cron)</h2><p class="muted">Quản lý lịch chạy tự động trong <code>/etc/cron.d/rustpanel-local</code>.</p></div>
+          <div class="heading-actions"><button type="button" class="button secondary" id="cron-refresh-btn">Làm mới</button><button type="button" class="button primary" id="cron-new-btn">＋ Thêm tác vụ</button></div>
+        </div>
+        <div class="panel-card">
+          <p id="cron-notice" class="notice" role="status" hidden></p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Tên / Mã</th><th>Lịch</th><th>User</th><th>Lệnh</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+              <tbody id="cron-table-body"></tbody>
+            </table>
+          </div>
+          <p id="cron-empty" class="empty-inline muted">Chưa có tác vụ cron nào.</p>
+          <form id="cron-form" class="field-group form-stack" hidden>
+            <div class="form-grid">
+              <label>Mã tác vụ<input id="cron-id" type="text" pattern="[a-z0-9][a-z0-9\-]{0,47}" maxlength="48" placeholder="laravel-scheduler" required autocomplete="off" spellcheck="false"></label>
+              <label>Tên mô tả<input id="cron-name" type="text" maxlength="80" placeholder="Chạy Laravel Scheduler" required></label>
+            </div>
+            <div class="form-grid">
+              <label>Lịch (5 trường)<input id="cron-schedule" type="text" value="*/5 * * * *" required autocomplete="off" spellcheck="false"></label>
+              <label>Người dùng thực thi<input id="cron-user" type="text" value="root" maxlength="32" required autocomplete="off" spellcheck="false"></label>
+            </div>
+            <div class="preset-row" id="cron-presets">
+              <button type="button" class="button secondary btn-sm" data-cron="* * * * *">Mỗi phút</button>
+              <button type="button" class="button secondary btn-sm" data-cron="*/5 * * * *">Mỗi 5 phút</button>
+              <button type="button" class="button secondary btn-sm" data-cron="0 * * * *">Mỗi giờ</button>
+              <button type="button" class="button secondary btn-sm" data-cron="0 2 * * *">02:00 hằng ngày</button>
+              <button type="button" class="button secondary btn-sm" data-cron="0 3 * * 0">Chủ nhật 03:00</button>
+            </div>
+            <label>Lệnh thực thi<input id="cron-command" type="text" maxlength="1024" placeholder="/usr/bin/php /home/site_app/www/artisan schedule:run" required autocomplete="off" spellcheck="false"></label>
+            <label class="check"><input id="cron-enabled" type="checkbox" checked>Bật lịch chạy tự động</label>
+            <div class="heading-actions"><button type="submit" id="cron-save-btn" class="button primary">Lưu tác vụ</button><button type="button" id="cron-cancel-btn" class="button secondary">Huỷ</button></div>
+          </form>
+          <div id="cron-run-box" class="log-box" hidden>
+            <strong id="cron-run-title">Kết quả chạy thử</strong>
+            <pre id="cron-run-output" class="log-output"></pre>
+          </div>
+        </div>
+      </section>
+
+      <section id="docker" class="module-section" aria-labelledby="docker-title">
+        <div class="section-heading">
+          <div><h2 id="docker-title">Docker &amp; Containers</h2><p class="muted">Kiểm tra container, xem nhật ký và triển khai Compose stack an toàn.</p></div>
+          <div class="heading-actions"><button type="button" class="button secondary" id="docker-refresh-btn">Làm mới</button><button type="button" class="button primary" id="docker-stack-open">＋ Triển khai Stack</button></div>
+        </div>
+        <div class="panel-card">
+          <div id="docker-status-strip" class="badge-grid"></div>
+          <p id="docker-notice" class="notice" role="status" hidden></p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Container</th><th>Image</th><th>Trạng thái</th><th>Cổng</th><th>Thao tác</th></tr></thead>
+              <tbody id="docker-table-body"></tbody>
+            </table>
+          </div>
+          <p id="docker-empty" class="empty-inline muted">Chưa có container nào hoặc Docker chưa chạy.</p>
+        </div>
+      </section>
+
+      <section id="security" class="module-section" aria-labelledby="security-title">
+        <div class="section-heading">
+          <div><h2 id="security-title">Bảo mật &amp; Tường lửa</h2><p class="muted">Quản lý cổng mở, chặn IP, Fail2ban và quét mã độc trên VPS.</p></div>
+          <div class="heading-actions"><button type="button" class="button secondary" id="security-refresh-btn">Làm mới</button></div>
+        </div>
+        <div class="panel-card">
+          <div id="security-posture" class="badge-grid"></div>
+          <p id="security-notice" class="notice" role="status" hidden></p>
+          <div class="security-grid">
+            <form id="sec-port-form" class="field-group form-stack">
+              <h3>Cổng tường lửa</h3>
+              <div class="form-grid">
+                <label>Cổng<input id="sec-port" type="number" min="1" max="65535" required placeholder="8080"></label>
+                <label>Giao thức<select id="sec-proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+              </div>
+              <div class="heading-actions"><button type="submit" data-sec-action="allow" class="button primary btn-sm">Mở cổng</button><button type="button" id="sec-port-remove" class="button secondary btn-sm">Đóng cổng</button></div>
+            </form>
+            <form id="sec-ip-form" class="field-group form-stack">
+              <h3>Chặn / Bỏ chặn IP</h3>
+              <label>Địa chỉ IP hoặc CIDR<input id="sec-ip" type="text" required placeholder="203.0.113.7 hoặc 203.0.113.0/24" autocomplete="off" spellcheck="false"></label>
+              <div class="heading-actions"><button type="submit" class="button danger btn-sm">Chặn IP</button><button type="button" id="sec-ip-unblock" class="button secondary btn-sm">Bỏ chặn IP</button></div>
+            </form>
+            <form id="sec-f2b-form" class="field-group form-stack">
+              <h3>Fail2ban &amp; Quét mã độc</h3>
+              <div class="form-grid">
+                <label>Jail<input id="sec-jail" type="text" value="sshd" required autocomplete="off" spellcheck="false"></label>
+                <label>IP cần mở khoá<input id="sec-f2b-ip" type="text" placeholder="198.51.100.2" autocomplete="off" spellcheck="false"></label>
+              </div>
+              <div class="heading-actions">
+                <button type="submit" class="button secondary btn-sm">Mở khoá Fail2ban</button>
+                <button type="button" id="sec-scan-sites" class="button primary btn-sm">Quét website</button>
+                <button type="button" id="sec-scan-full" class="button secondary btn-sm">Quét toàn máy</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <section id="runtimes" class="module-section" aria-labelledby="runtimes-title">
+        <div class="section-heading">
+          <div><h2 id="runtimes-title">Runtime &amp; Dịch vụ</h2><p class="muted">Trạng thái các môi trường chạy đang cài trên VPS và cài đặt nhanh runtime mới.</p></div>
+          <div class="heading-actions"><button type="button" class="button secondary" id="runtimes-refresh-btn">Làm mới</button></div>
+        </div>
+        <div class="panel-card">
+          <p id="runtimes-notice" class="notice" role="status" hidden></p>
+          <div id="runtimes-grid" class="runtimes-grid"></div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -203,8 +371,82 @@
       <div id="site-actions" class="site-actions" aria-label="Thao tác website" role="group">
         <button type="button" class="button primary" data-action="redeploy">Triển khai lại</button><button type="button" class="button secondary" data-action="start">Khởi chạy</button><button type="button" class="button secondary" data-action="restart">Khởi động lại</button><button type="button" class="button secondary" data-action="enable-https" title="Cần trỏ DNS của mọi tên miền về VPS này">Bật HTTPS</button><button type="button" class="button danger" data-action="stop">Dừng</button>
       </div>
+      <div class="heading-actions">
+        <button type="button" class="button secondary" id="manage-files-btn">Quản lý tệp</button>
+        <button type="button" class="button secondary" id="manage-logs-btn">Xem nhật ký</button>
+        <button type="button" class="button secondary" id="manage-edit-btn">Sửa cấu hình</button>
+        <button type="button" class="button danger" id="manage-delete-btn">Xoá website</button>
+      </div>
       <p id="manage-notice" class="notice" role="status" hidden></p>
     </div>
+  </dialog>
+
+  <dialog id="site-logs-dialog" class="dialog-wide" aria-labelledby="site-logs-title">
+    <header class="dialog-heading"><h2 id="site-logs-title">Nhật ký website</h2><button type="button" class="close" data-close aria-label="Đóng nhật ký">×</button></header>
+    <div class="manage-body">
+      <div class="toolbar-row">
+        <label class="inline-field">Loại nhật ký<select id="site-logs-kind"><option value="service">Dịch vụ ứng dụng / Compose</option><option value="nginx_error">Nginx Error Log</option><option value="nginx_access">Nginx Access Log</option><option value="php_fpm">PHP-FPM Log</option></select></label>
+        <button type="button" id="site-logs-refresh" class="button secondary btn-sm">Tải lại</button>
+        <span id="site-logs-source" class="muted"></span>
+      </div>
+      <p id="site-logs-notice" class="notice" role="status" hidden></p>
+      <pre id="site-logs-output" class="log-output"></pre>
+    </div>
+  </dialog>
+
+  <dialog id="site-edit-dialog" aria-labelledby="site-edit-title">
+    <header class="dialog-heading"><h2 id="site-edit-title">Sửa cấu hình website</h2><button type="button" class="close" data-close aria-label="Đóng sửa cấu hình">×</button></header>
+    <form id="site-edit-form" class="dialog-form">
+      <label>Tên miền (mỗi tên miền 1 dòng hoặc cách nhau bởi dấu phẩy)<textarea id="edit-hostnames" rows="3" required autocapitalize="none" spellcheck="false"></textarea></label>
+      <label>Giao thức website<select id="edit-ssl"><option value="none">HTTP</option><option value="lets_encrypt">HTTPS với Let’s Encrypt</option></select></label>
+      <div id="edit-memory-wrap" hidden><label>Giới hạn RAM (MiB, nhập 0 để không giới hạn)<input id="edit-memory" type="number" min="0" max="4294967295" step="1" inputmode="numeric"></label></div>
+      <div id="edit-branch-wrap" hidden><label>Nhánh Git triển khai<input id="edit-branch" type="text" maxlength="128" autocapitalize="none" spellcheck="false"></label></div>
+      <div id="edit-spa-wrap" hidden><label class="check"><input id="edit-spa" type="checkbox">Dùng index.html cho đường dẫn của ứng dụng SPA</label></div>
+      <div id="edit-ws-wrap" hidden><label class="check"><input id="edit-ws" type="checkbox">Chuyển tiếp WebSocket</label></div>
+      <p id="site-edit-notice" class="notice" role="status" hidden></p>
+      <div class="dialog-footer"><button type="button" class="button secondary" data-close>Đóng</button><button type="submit" id="site-edit-submit" class="button primary">Lưu và triển khai lại</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="site-delete-dialog" aria-labelledby="site-delete-title">
+    <header class="dialog-heading"><h2 id="site-delete-title">Xoá website</h2><button type="button" class="close" data-close aria-label="Đóng xác nhận xoá">×</button></header>
+    <form id="site-delete-form" class="dialog-form">
+      <p>Bạn sắp xoá website <strong id="delete-site-name"></strong> khỏi VPS (Nginx vhost, dịch vụ systemd/Docker và chứng chỉ gắn với site).</p>
+      <label class="check"><input id="delete-purge-files" type="checkbox">Xoá luôn thư mục mã nguồn của website trên VPS</label>
+      <p id="site-delete-notice" class="notice" role="status" hidden></p>
+      <div class="dialog-footer"><button type="button" class="button secondary" data-close>Huỷ</button><button type="submit" id="site-delete-submit" class="button danger">Xác nhận xoá</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="db-create-dialog" aria-labelledby="db-create-title">
+    <header class="dialog-heading"><h2 id="db-create-title">Tạo cơ sở dữ liệu</h2><button type="button" class="close" data-close aria-label="Đóng">×</button></header>
+    <form id="db-create-form" class="dialog-form">
+      <label>Hệ quản trị<select id="db-engine-select"><option value="mariadb">MariaDB / MySQL</option><option value="postgres">PostgreSQL</option><option value="mongodb">MongoDB</option></select></label>
+      <div class="form-grid">
+        <label>Tên database<input id="db-name-input" type="text" pattern="[a-z][a-z0-9_]{1,47}" maxlength="48" placeholder="shop_db" required autocomplete="off" spellcheck="false"></label>
+        <label>Tên user<input id="db-user-input" type="text" pattern="[a-z][a-z0-9_]{1,47}" maxlength="48" placeholder="shop_user" required autocomplete="off" spellcheck="false"></label>
+      </div>
+      <label>Mật khẩu (bỏ trống để tự sinh mạnh)<input id="db-pass-input" type="text" maxlength="128" placeholder="Tự sinh 24 ký tự nếu để trống" autocomplete="off" spellcheck="false"></label>
+      <p id="db-create-notice" class="notice" role="status" hidden></p>
+      <div class="dialog-footer"><button type="button" class="button secondary" data-close>Đóng</button><button type="submit" id="db-create-submit" class="button primary">Tạo database</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="docker-logs-dialog" class="dialog-wide" aria-labelledby="docker-logs-title">
+    <header class="dialog-heading"><h2 id="docker-logs-title">Nhật ký Container</h2><button type="button" class="close" data-close aria-label="Đóng">×</button></header>
+    <div class="manage-body">
+      <pre id="docker-logs-output" class="log-output"></pre>
+    </div>
+  </dialog>
+
+  <dialog id="docker-stack-dialog" class="dialog-wide" aria-labelledby="docker-stack-title">
+    <header class="dialog-heading"><h2 id="docker-stack-title">Triển khai Docker Compose Stack</h2><button type="button" class="close" data-close aria-label="Đóng">×</button></header>
+    <form id="docker-stack-form" class="dialog-form">
+      <label>Tên Stack<input id="docker-stack-name" type="text" pattern="[a-z0-9-]{1,48}" maxlength="48" placeholder="redis-cache" required autocomplete="off" spellcheck="false"></label>
+      <label>Nội dung docker-compose.yml (port phải bind 127.0.0.1)<textarea id="docker-stack-yaml" class="code-editor" rows="12" spellcheck="false" required placeholder="services:&#10;  redis:&#10;    image: redis:7-alpine&#10;    ports:&#10;      - &quot;127.0.0.1:6379:6379&quot;"></textarea></label>
+      <p id="docker-stack-notice" class="notice" role="status" hidden></p>
+      <div class="dialog-footer"><button type="button" class="button secondary" data-close>Đóng</button><button type="submit" id="docker-stack-submit" class="button primary">Triển khai Stack</button></div>
+    </form>
   </dialog>
   <template id="site-row">
     <li class="site-row"><div class="site-identity"><strong class="row-name"></strong><span class="row-host"></span></div><span class="row-runtime"></span><span class="row-state state"></span><button type="button" class="button secondary row-manage">Quản lý</button></li>

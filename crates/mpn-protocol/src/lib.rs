@@ -1,4 +1,6 @@
 pub mod backup;
+pub mod cron;
+pub mod database;
 pub mod docker;
 pub mod fm;
 pub mod local_site;
@@ -10,14 +12,24 @@ pub mod site;
 pub mod tunnel;
 
 pub use backup::{BackupAction, BackupSnapshot};
+pub use cron::{
+    is_valid_cron_id, is_valid_cron_schedule, is_valid_cron_user, CronJob, CronOp, CronRunResult,
+};
+pub use database::{
+    is_valid_db_identifier, is_valid_db_password, DatabaseEngine, DatabaseEngineStatus,
+    DatabaseInfo, DatabaseOp, DatabaseOverview,
+};
 pub use docker::{
     validate_user_compose_security, DockerContainerInfo, DockerEngineStatus, DockerImageInfo,
     DockerOp, IsolationEngine,
 };
-pub use fm::{is_safe_site_relative_file_path, is_site_credential_file, site_file_permissions};
+pub use fm::{
+    is_safe_site_relative_dir, is_safe_site_relative_file_path, is_site_credential_file,
+    site_file_permissions, SiteFileEntry,
+};
 pub use migration::ImportManifest;
 pub use plan::{ExecutionPlan, PlanStep};
-pub use root::{RootRequest, RootResponse, ROOT_SOCKET_MAX_REQUEST_BYTES};
+pub use root::{RootRequest, RootResponse, SiteLogKind, ROOT_SOCKET_MAX_REQUEST_BYTES};
 pub use security::{
     FirewallProto, MalwareScanScope, MalwareScanSummary, SecurityOp, SecurityOpError,
     SecurityPosture,

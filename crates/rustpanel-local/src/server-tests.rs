@@ -128,3 +128,6 @@ mod settings_http_tests;
 
 #[path = "backups-http-tests.rs"]
 mod backups_http_tests;
+
+#[path = "local-modules-http-tests.rs"]
+mod local_modules_http_tests;

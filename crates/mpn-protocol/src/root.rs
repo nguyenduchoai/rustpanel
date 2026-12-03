@@ -92,6 +92,32 @@ pub enum RootRequest {
         site: SiteConfig,
         rel_path: String,
     },
+    ListSiteFiles {
+        site: SiteConfig,
+        rel_dir: String,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+    },
+    ReadSiteFile {
+        site: SiteConfig,
+        rel_path: String,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+    },
+    SiteLogs {
+        site: SiteConfig,
+        log_kind: SiteLogKind,
+        tail: usize,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+    },
+    Database {
+        op: crate::database::DatabaseOp,
+    },
+    Cron {
+        op: crate::cron::CronOp,
+    },
+    ListRuntimes,
     Security {
         op: SecurityOp,
     },
@@ -110,6 +136,16 @@ pub enum RootRequest {
         expected_sha256: String,
         target_version: String,
     },
+}
+
+/// Loại nhật ký của website cần đọc trên VPS.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteLogKind {
+    Service,
+    NginxError,
+    NginxAccess,
+    PhpFpm,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

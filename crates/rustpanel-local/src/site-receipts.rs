@@ -66,10 +66,14 @@ impl SiteManager {
             .as_ref()
             .filter(|_| op.claim)
             .map(|s| s.snapshot.as_str());
+        let target_protects_panel = op
+            .target_config
+            .as_ref()
+            .unwrap_or(&site);
         let outcome = match self.query(&op, expected_snapshot).await {
             Receipt::Observed(state) => state,
             Receipt::Absent if !op.progress.pending() => return Ok(()),
-            Receipt::Absent if self.protects_panel(&site) => Progress::HostConflict,
+            Receipt::Absent if self.protects_panel(target_protects_panel) => Progress::HostConflict,
             Receipt::Absent => {
                 self.record(name, id, Progress::Waiting)?;
                 let request = site_request(&op, owner, site, import_job, recovery.clone());
@@ -102,12 +106,20 @@ impl SiteManager {
             if op.action == Action::EnableHttps && progress == Progress::Running {
                 entry.config.ssl_mode = mpn_protocol::SslMode::LetsEncrypt;
             }
+            if op.action == Action::Update && progress == Progress::Running {
+                if let Some(target) = op.target_config.clone() {
+                    entry.config = target;
+                }
+            }
             if !progress.pending() {
                 state.inbox.push(
                     crate::settings::Category::Website,
                     Some(id),
                     format!("{} · {}", name, progress.message()),
                 );
+            }
+            if op.action == Action::Delete && progress == Progress::Removed {
+                state.sites.remove(name);
             }
             Ok(((), true))
         })
@@ -157,6 +169,15 @@ fn site_request(
                     dotenv_expected_sha256: None,
                 }
             }
+            (Action::Update, _) => RootRequest::DeploySite {
+                site: op.target_config.clone().unwrap_or(site),
+                dotenv_content: None,
+                dotenv_expected_sha256: None,
+            },
+            (Action::Delete, _) => RootRequest::RemoveSite {
+                site,
+                purge_files: op.purge_files,
+            },
             (action, _) => RootRequest::ControlSiteService {
                 site,
                 action: match action {
@@ -211,8 +232,13 @@ fn decode(response: &RootResponse, action: Action, expected_snapshot: Option<&st
                     result["data"]["site_health"].as_str(),
                 ) {
                     (Some(false), _) => classify_failure(result["message"].as_str().unwrap_or("")),
+                    (Some(true), Some("removed")) if action == Action::Delete => Progress::Removed,
                     (Some(true), Some("stopped")) if action == Action::Stop => Progress::Stopped,
-                    (Some(true), Some("running")) if action != Action::Stop => Progress::Running,
+                    (Some(true), Some("running"))
+                        if !matches!(action, Action::Stop | Action::Delete) =>
+                    {
+                        Progress::Running
+                    }
                     _ => Progress::InvalidReceipt,
                 }
             }

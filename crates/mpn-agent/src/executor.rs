@@ -1377,15 +1377,15 @@ pub fn write_site_file_safe(
     real: bool,
 ) -> Result<String, String> {
     site.validate().map_err(|e| e.to_string())?;
-    if !mpn_protocol::is_safe_site_relative_file_path(rel_path)
-        || !matches!(permissions, "0644" | "0600" | "0755" | "0640")
-    {
+    if !mpn_protocol::is_safe_site_relative_file_path(rel_path) {
         return Err("Invalid site path or mode".into());
     }
+    let effective_mode = mpn_protocol::site_file_permissions(rel_path, permissions)
+        .ok_or_else(|| "Invalid site path or mode".to_string())?;
     if !real {
         return Err("A live root helper is required to write site files".into());
     }
-    crate::site_files::call(site, "write", rel_path, permissions, content.as_bytes())?;
+    crate::site_files::call(site, "write", rel_path, effective_mode, content.as_bytes())?;
 
     if restart_service {
         control_site_service_exec(site, mpn_protocol::ServiceAction::Restart, true)?;
@@ -1402,6 +1402,42 @@ pub fn write_site_file_safe(
             ""
         }
     ))
+}
+
+pub fn list_site_files_safe(
+    site: &SiteConfig,
+    rel_dir: &str,
+    real: bool,
+) -> Result<Vec<mpn_protocol::SiteFileEntry>, String> {
+    site.validate().map_err(|e| e.to_string())?;
+    if !mpn_protocol::is_safe_site_relative_dir(rel_dir) {
+        return Err("Đường dẫn thư mục không hợp lệ.".into());
+    }
+    if !real {
+        return Ok(Vec::new());
+    }
+    crate::site_files::list(site, rel_dir)
+}
+
+pub fn read_site_file_safe(
+    site: &SiteConfig,
+    rel_path: &str,
+    real: bool,
+) -> Result<(String, String, u64), String> {
+    site.validate().map_err(|e| e.to_string())?;
+    if !mpn_protocol::is_safe_site_relative_file_path(rel_path) {
+        return Err("Đường dẫn tệp không hợp lệ.".into());
+    }
+    if !real {
+        return Err("A live root helper is required to read site files".into());
+    }
+    let bytes = crate::site_files::read(site, rel_path)?
+        .ok_or_else(|| format!("Không tìm thấy tệp '{rel_path}'."))?;
+    let size = bytes.len() as u64;
+    let sha256 = crate::site_files::digest(&bytes);
+    let text = String::from_utf8(bytes)
+        .map_err(|_| "Tệp nhị phân không hỗ trợ mở trong trình soạn thảo văn bản.".to_string())?;
+    Ok((text, sha256, size))
 }
 
 pub fn delete_site_file_safe(

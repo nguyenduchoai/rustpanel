@@ -5,6 +5,9 @@ const number = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 });
 const clock = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const createDialog = byId("create-dialog");
 const manageDialog = byId("manage-dialog");
+const siteLogsDialog = byId("site-logs-dialog");
+const siteEditDialog = byId("site-edit-dialog");
+const siteDeleteDialog = byId("site-delete-dialog");
 const runtimes = {
   static: { label: "Website tĩnh", source: "Đặt index.html hoặc index.htm tại thư mục gốc của nhánh này." },
   proxy: { label: "Reverse proxy" },
@@ -16,9 +19,9 @@ const runtimes = {
 };
 const states = {
   pending: ["Đang xử lý", "busy"], running: ["Đã khởi chạy", "good"], stopped: ["Đã dừng", "neutral"],
-  failed: ["Thao tác lỗi", "bad"], unknown: ["Chưa xác định", "neutral"],
+  removed: ["Đã xoá", "neutral"], failed: ["Thao tác lỗi", "bad"], unknown: ["Chưa xác định", "neutral"],
 };
-const actions = { create: "Tạo website", redeploy: "Triển khai lại", start: "Khởi chạy", stop: "Dừng", restart: "Khởi động lại", enable_https: "Bật HTTPS", "enable-https": "Bật HTTPS" };
+const actions = { create: "Tạo website", redeploy: "Triển khai lại", update: "Cập nhật cấu hình", delete: "Xoá website", start: "Khởi chạy", stop: "Dừng", restart: "Khởi động lại", enable_https: "Bật HTTPS", "enable-https": "Bật HTTPS" };
 const sites = new Map();
 const rows = new Map();
 const busySites = new Set();
@@ -96,7 +99,7 @@ function showLogin(message = "") {
   selected = null;
   creating = false;
   haveOverview = false;
-  for (const dialog of [createDialog, manageDialog]) if (dialog.open) dialog.close();
+  for (const dialog of [createDialog, manageDialog, siteLogsDialog, siteEditDialog, siteDeleteDialog]) if (dialog && dialog.open) dialog.close();
   sites.clear(); rows.clear(); busySites.clear(); retryKeys.clear();
   byId("site-list").replaceChildren();
   resetCreate();
@@ -246,6 +249,7 @@ function refresh() {
       renderSites();
       updateDetails();
       notice("dashboard-error");
+      document.dispatchEvent(new Event("rustpanel-overview-loaded"));
     } catch (error) {
       if (session === active && overviewRevision === revision) {
         notice("dashboard-error", "Chưa cập nhật được tổng quan. " + error.message, true);
@@ -330,12 +334,36 @@ function openDetails(name) {
   manageDialog.showModal();
 }
 
+function renderDetailsHosts(element, site) {
+  const list = Array.isArray(site.hostnames) && site.hostnames.length ? site.hostnames : (site.hostname ? [site.hostname] : []);
+  if (!list.length) {
+    element.textContent = "—";
+    return;
+  }
+  const nodes = [];
+  list.forEach((host, idx) => {
+    if (idx > 0) nodes.push(document.createTextNode(", "));
+    if (validHost(host) && ["none", "lets_encrypt", "custom"].includes(site.ssl_mode)) {
+      const link = document.createElement("a");
+      link.href = (site.ssl_mode === "none" ? "http://" : "https://") + host + "/";
+      link.textContent = host;
+      link.title = "Mở website trong thẻ mới";
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      nodes.push(link);
+    } else {
+      nodes.push(document.createTextNode(host));
+    }
+  });
+  element.replaceChildren(...nodes);
+}
+
 function updateDetails() {
   if (!selected) return;
   const site = sites.get(selected);
   if (!site) { if (manageDialog.open) manageDialog.close(); selected = null; return; }
   byId("manage-title").textContent = site.name;
-  renderHost(byId("manage-host"), site);
+  renderDetailsHosts(byId("manage-host"), site);
   byId("manage-runtime").textContent = runtimeLabel(site.runtime);
   byId("manage-root").textContent = site.root_dir || "—";
   setState(byId("manage-state"), site.status);
@@ -347,12 +375,20 @@ function updateDetails() {
   byId("manage-operation").hidden = !site.operation_id;
   byId("control-hint").hidden = site.runtime !== "proxy";
   byId("control-hint").textContent = site.imported ? "RustPanel quản lý cả dịch vụ web và dữ liệu của website đã nhập. Để bật HTTPS, trước hết hãy trỏ mọi tên miền của site tới VPS này." : "Các thao tác điều khiển Nginx của website. Ứng dụng phía sau proxy chạy độc lập.";
+  const isBusy = busySites.has(selected) || ["pending", "unknown"].includes(site.status);
+  const firstDeployFailed = site.last_action === "create" && site.status === "failed";
   for (const btn of byId("site-actions").querySelectorAll("button")) {
     if (btn.dataset.action === "enable-https") btn.hidden = site.ssl_mode !== "none" || site.status === "stopped";
-    const firstDeployFailed = site.last_action === "create" && site.status === "failed";
-    btn.disabled = busySites.has(selected) || ["pending", "unknown"].includes(site.status)
-      || (firstDeployFailed && btn.dataset.action !== "redeploy");
+    btn.disabled = isBusy || (firstDeployFailed && btn.dataset.action !== "redeploy");
   }
+  const filesBtn = byId("manage-files-btn");
+  if (filesBtn) filesBtn.disabled = isBusy;
+  const logsBtn = byId("manage-logs-btn");
+  if (logsBtn) logsBtn.disabled = !session;
+  const editBtn = byId("manage-edit-btn");
+  if (editBtn) editBtn.disabled = isBusy || firstDeployFailed || site.ssl_mode === "custom";
+  const deleteBtn = byId("manage-delete-btn");
+  if (deleteBtn) deleteBtn.disabled = busySites.has(selected) || ["pending", "unknown"].includes(site.status);
 }
 
 function fieldset(id, visible) {
@@ -518,6 +554,165 @@ byId("new-site").addEventListener("click", () => {
   notice("create-notice");
   createDialog.showModal();
   byId("site-name").focus();
+});
+byId("manage-files-btn")?.addEventListener("click", () => {
+  if (!selected) return;
+  const targetSite = selected;
+  manageDialog.close();
+  document.dispatchEvent(new CustomEvent("rustpanel-open-files", { detail: { site: targetSite } }));
+});
+
+async function loadSiteLogs(name) {
+  const kind = byId("site-logs-kind").value;
+  notice("site-logs-notice", "Đang tải nhật ký…");
+  byId("site-logs-source").textContent = "";
+  try {
+    const res = await request("sites/" + encodeURIComponent(name) + "/logs?kind=" + encodeURIComponent(kind) + "&tail=200", { active: session });
+    notice("site-logs-notice");
+    byId("site-logs-source").textContent = res.source ? "Nguồn: " + res.source : "";
+    byId("site-logs-output").textContent = res.logs || "(Chưa có dữ liệu nhật ký)";
+  } catch (error) {
+    notice("site-logs-notice", error.message, true);
+    byId("site-logs-output").textContent = "";
+  }
+}
+
+byId("manage-logs-btn")?.addEventListener("click", () => {
+  if (!selected || !session) return;
+  const targetSite = selected;
+  byId("site-logs-title").textContent = "Nhật ký · " + targetSite;
+  byId("site-logs-dialog").dataset.site = targetSite;
+  const site = sites.get(targetSite);
+  byId("site-logs-kind").value = site?.runtime === "php" ? "php_fpm" : "service";
+  siteLogsDialog.showModal();
+  loadSiteLogs(targetSite);
+});
+byId("site-logs-kind")?.addEventListener("change", () => {
+  const name = siteLogsDialog.dataset.site;
+  if (name && session) loadSiteLogs(name);
+});
+byId("site-logs-refresh")?.addEventListener("click", () => {
+  const name = siteLogsDialog.dataset.site;
+  if (name && session) loadSiteLogs(name);
+});
+
+byId("manage-edit-btn")?.addEventListener("click", () => {
+  if (!selected) return;
+  const site = sites.get(selected);
+  if (!site) return;
+  siteEditDialog.dataset.site = site.name;
+  byId("site-edit-title").textContent = "Sửa cấu hình · " + site.name;
+  byId("edit-hostnames").value = (site.hostnames || [site.hostname]).join("\n");
+  byId("edit-ssl").value = site.ssl_mode === "lets_encrypt" ? "lets_encrypt" : "none";
+
+  const hasMemory = typeof site.memory_mb === "number";
+  byId("edit-memory-wrap").hidden = !hasMemory;
+  byId("edit-memory").disabled = !hasMemory;
+  if (hasMemory) byId("edit-memory").value = String(site.memory_mb);
+
+  const hasBranch = typeof site.git_branch === "string";
+  byId("edit-branch-wrap").hidden = !hasBranch;
+  byId("edit-branch").disabled = !hasBranch;
+  if (hasBranch) byId("edit-branch").value = site.git_branch;
+
+  const hasSpa = typeof site.spa_fallback === "boolean";
+  byId("edit-spa-wrap").hidden = !hasSpa;
+  byId("edit-spa").disabled = !hasSpa;
+  if (hasSpa) byId("edit-spa").checked = site.spa_fallback;
+
+  const hasWs = typeof site.pass_websocket === "boolean";
+  byId("edit-ws-wrap").hidden = !hasWs;
+  byId("edit-ws").disabled = !hasWs;
+  if (hasWs) byId("edit-ws").checked = site.pass_websocket;
+
+  notice("site-edit-notice");
+  siteEditDialog.showModal();
+});
+
+byId("site-edit-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = siteEditDialog.dataset.site;
+  if (!name || !session) return;
+  const hostInput = byId("edit-hostnames");
+  const hosts = hostInput.value.split(/[\s,;]+/).map((h) => h.trim().toLowerCase()).filter(Boolean);
+  if (!hosts.length || hosts.length > 10 || !hosts.every(validHost)) {
+    return checked(hostInput, false, "Nhập từ 1 đến 10 tên miền hợp lệ.");
+  }
+  hostInput.setCustomValidity("");
+  const patch = { hostnames: hosts, ssl_mode: byId("edit-ssl").value };
+  if (!byId("edit-memory").disabled) patch.memory_mb = Number(byId("edit-memory").value);
+  if (!byId("edit-branch").disabled) patch.git_branch = byId("edit-branch").value.trim();
+  if (!byId("edit-spa").disabled) patch.spa_fallback = byId("edit-spa").checked;
+  if (!byId("edit-ws").disabled) patch.pass_websocket = byId("edit-ws").checked;
+
+  const active = session;
+  const btn = byId("site-edit-submit");
+  btn.disabled = true;
+  busySites.add(name);
+  updateDetails();
+  notice("site-edit-notice", "Đang cập nhật cấu hình và triển khai lại…");
+  try {
+    const summary = await writeSite("sites/" + encodeURIComponent(name) + "/update", patch, active);
+    if (session !== active) return;
+    postResult(summary, active);
+    siteEditDialog.close();
+    notice("manage-notice", "Đã cập nhật cấu hình website " + name + ".", summary.status === "failed");
+  } catch (error) {
+    if (session === active) notice("site-edit-notice", error.message, true);
+  } finally {
+    btn.disabled = false;
+    busySites.delete(name);
+    updateDetails();
+  }
+});
+
+byId("manage-delete-btn")?.addEventListener("click", () => {
+  if (!selected) return;
+  siteDeleteDialog.dataset.site = selected;
+  byId("delete-site-name").textContent = selected;
+  byId("delete-purge-files").checked = false;
+  notice("site-delete-notice");
+  siteDeleteDialog.showModal();
+});
+
+byId("site-delete-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = siteDeleteDialog.dataset.site;
+  if (!name || !session) return;
+  const active = session;
+  const purge = byId("delete-purge-files").checked;
+  const btn = byId("site-delete-submit");
+  btn.disabled = true;
+  busySites.add(name);
+  updateDetails();
+  notice("site-delete-notice", "Đang xoá website khỏi VPS…");
+  try {
+    const result = await writeSite("sites/" + encodeURIComponent(name) + "/delete", { purge_files: purge }, active);
+    if (session !== active) return;
+    if (result.deleted) {
+      sites.delete(name);
+      rows.get(name)?.remove();
+      rows.delete(name);
+      siteDeleteDialog.close();
+      if (manageDialog.open && selected === name) {
+        selected = null;
+        manageDialog.close();
+      }
+      renderSites();
+      document.dispatchEvent(new Event("rustpanel-overview-loaded"));
+      notice("dashboard-status", result.message || ("Đã xoá website " + name + "."));
+      Promise.resolve(refreshTask).then(() => { if (session === active) refresh(); });
+    } else {
+      postResult(result, active);
+      siteDeleteDialog.close();
+    }
+  } catch (error) {
+    if (session === active) notice("site-delete-notice", error.message, true);
+  } finally {
+    btn.disabled = false;
+    busySites.delete(name);
+    updateDetails();
+  }
 });
 for (const button of document.querySelectorAll("[data-close]")) button.addEventListener("click", () => button.closest("dialog").close());
 manageDialog.addEventListener("close", () => {

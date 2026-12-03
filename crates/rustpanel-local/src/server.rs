@@ -2,12 +2,13 @@ use crate::{
     auth::{self, Auth},
     http_error::ApiError,
     origin::{protect_origin, single_header, ManagementOrigin},
-    sites::{SiteManager, SiteSummary},
+    root_rpc,
+    sites::{SiteManager, SiteSummary, SiteUpdatePatch},
 };
 use axum::{
     extract::{
-        rejection::{JsonRejection, PathRejection},
-        DefaultBodyLimit, Path, State,
+        rejection::{JsonRejection, PathRejection, QueryRejection},
+        DefaultBodyLimit, Path, Query, State,
     },
     http::{header, HeaderMap, StatusCode},
     middleware,
@@ -16,8 +17,8 @@ use axum::{
     Json, Router,
 };
 use mpn_agent::{collect_local_telemetry, root_client};
-use mpn_protocol::{NodeTelemetry, RootRequest, SiteConfig};
-use serde::Serialize;
+use mpn_protocol::{NodeTelemetry, RootRequest, SiteConfig, SiteLogKind};
+use serde::{Deserialize, Serialize};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -89,6 +90,96 @@ async fn create_site(
     Ok((StatusCode::CREATED, Json(summary)))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteSiteBody {
+    #[serde(default)]
+    purge_files: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SiteLogsQuery {
+    kind: Option<String>,
+    tail: Option<usize>,
+}
+
+fn parse_log_kind(raw: Option<&str>) -> Result<(&'static str, SiteLogKind), ApiError> {
+    match raw.unwrap_or("service").trim().to_ascii_lowercase().as_str() {
+        "service" => Ok(("service", SiteLogKind::Service)),
+        "nginx_error" => Ok(("nginx_error", SiteLogKind::NginxError)),
+        "nginx_access" => Ok(("nginx_access", SiteLogKind::NginxAccess)),
+        "php_fpm" => Ok(("php_fpm", SiteLogKind::PhpFpm)),
+        _ => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Loại nhật ký cần là service, nginx_error, nginx_access hoặc php_fpm.",
+        )),
+    }
+}
+
+async fn update_site(
+    State(ops): State<Arc<Operations>>,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+    body: Result<Json<SiteUpdatePatch>, JsonRejection>,
+) -> Result<Json<SiteSummary>, ApiError> {
+    let Path(name) =
+        path.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Đường dẫn không hợp lệ."))?;
+    let Json(patch) = body?;
+    Ok(Json(
+        ops.sites
+            .update(&name, patch, idempotency_key(&headers)?)
+            .await?,
+    ))
+}
+
+async fn delete_site(
+    State(ops): State<Arc<Operations>>,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+    body: Result<Json<DeleteSiteBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Path(name) =
+        path.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Đường dẫn không hợp lệ."))?;
+    let Json(req) = body?;
+    Ok(Json(
+        ops.sites
+            .delete(&name, req.purge_files, idempotency_key(&headers)?)
+            .await?,
+    ))
+}
+
+async fn site_logs(
+    State(ops): State<Arc<Operations>>,
+    path: Result<Path<String>, PathRejection>,
+    query: Result<Query<SiteLogsQuery>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Path(name) =
+        path.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Đường dẫn không hợp lệ."))?;
+    let Query(q) =
+        query.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Tham số logs không hợp lệ."))?;
+    let (kind_label, kind) = parse_log_kind(q.kind.as_deref())?;
+    let tail = q.tail.unwrap_or(150).clamp(1, 500);
+    let (owner_id, site) = ops.sites.site_config(&name)?;
+    let data = root_rpc::call_data(
+        &ops.root_socket,
+        &RootRequest::SiteLogs {
+            site,
+            log_kind: kind,
+            tail,
+            owner_id: Some(owner_id),
+        },
+        15,
+    )
+    .await?;
+    Ok(Json(serde_json::json!({
+        "site": name,
+        "kind": kind_label,
+        "source": data["source"],
+        "logs": data["logs"],
+    })))
+}
+
 async fn site_action(
     State(ops): State<Arc<Operations>>,
     headers: HeaderMap,
@@ -122,11 +213,20 @@ pub fn router(
             Router::new()
                 .route("/panel/api/overview", get(overview))
                 .route("/panel/api/sites", post(create_site))
+                .route("/panel/api/sites/{name}/logs", get(site_logs))
+                .route("/panel/api/sites/{name}/update", post(update_site))
+                .route("/panel/api/sites/{name}/delete", post(delete_site))
                 .route("/panel/api/sites/{name}/{action}", post(site_action))
                 .with_state(operations),
         )
         .merge(crate::settings::routes(auth.clone(), sites.clone()))
-        .merge(crate::backups::routes(sites.clone(), root_socket))
+        .merge(crate::backups::routes(sites.clone(), root_socket.clone()))
+        .merge(crate::files::routes(sites.clone(), root_socket.clone()))
+        .merge(crate::databases::routes(root_socket.clone()))
+        .merge(crate::cron::routes(root_socket.clone()))
+        .merge(crate::docker::routes(root_socket.clone()))
+        .merge(crate::security::routes(root_socket.clone()))
+        .merge(crate::runtimes::routes(root_socket))
         .merge(crate::migrations::routes(sites))
         .route_layer(middleware::from_fn_with_state(
             auth.clone(),
@@ -180,6 +280,60 @@ pub fn router(
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/recovery.js"),
+                )
+            }),
+        )
+        .route(
+            "/panel/assets/files.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/files.js"),
+                )
+            }),
+        )
+        .route(
+            "/panel/assets/databases.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/databases.js"),
+                )
+            }),
+        )
+        .route(
+            "/panel/assets/cron.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/cron.js"),
+                )
+            }),
+        )
+        .route(
+            "/panel/assets/docker.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/docker.js"),
+                )
+            }),
+        )
+        .route(
+            "/panel/assets/security.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/security.js"),
+                )
+            }),
+        )
+        .route(
+            "/panel/assets/runtimes.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/runtimes.js"),
                 )
             }),
         )

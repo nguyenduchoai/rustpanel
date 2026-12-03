@@ -7,10 +7,261 @@
 use mpn_protocol::{
     GO_VERSIONS, NODE_VERSIONS, PHP_VERSIONS, PYTHON_VERSIONS, RUST_VERSIONS,
 };
+use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeStatusItem {
+    pub id: String,
+    pub label: String,
+    pub category: String,
+    pub installed: bool,
+    pub version: String,
+    pub service_active: Option<bool>,
+    pub installable: bool,
+}
+
+fn first_line_output(bin: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(bin).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let line = stdout.lines().next().unwrap_or("").trim();
+    if !line.is_empty() {
+        return Some(line.to_string());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let line = stderr.lines().next().unwrap_or("").trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
+fn systemd_is_active(unit: &str) -> Option<bool> {
+    if !crate::is_real_system_execution() {
+        return None;
+    }
+    Some(
+        Command::new("systemctl")
+            .args(["is-active", "--quiet", unit])
+            .status()
+            .is_ok_and(|s| s.success()),
+    )
+}
+
+/// Inspects installed runtimes and core host services quickly without network calls.
+pub fn list_host_runtimes() -> Vec<RuntimeStatusItem> {
+    let mut items = Vec::new();
+
+    let nginx_ver = first_line_output("nginx", &["-v"]).unwrap_or_default();
+    items.push(RuntimeStatusItem {
+        id: "nginx".into(),
+        label: "Nginx Web Server".into(),
+        category: "web".into(),
+        installed: !nginx_ver.is_empty() || crate::security::find_binary("nginx").is_some(),
+        version: nginx_ver,
+        service_active: systemd_is_active("nginx"),
+        installable: true,
+    });
+
+    for ver in ["8.3", "8.4", "8.2"] {
+        let bin = format!("/usr/bin/php{ver}");
+        let installed = Path::new(&bin).exists();
+        let version = if installed {
+            first_line_output(&bin, &["-v"]).unwrap_or_else(|| format!("PHP {ver}"))
+        } else {
+            String::new()
+        };
+        items.push(RuntimeStatusItem {
+            id: format!("php-{ver}"),
+            label: format!("PHP {ver} FPM"),
+            category: "php".into(),
+            installed,
+            version,
+            service_active: if installed {
+                systemd_is_active(&format!("php{ver}-fpm"))
+            } else {
+                None
+            },
+            installable: true,
+        });
+    }
+
+    for ver in ["22", "24", "20"] {
+        let managed = format!("{}/{}/bin/node", crate::runtime::systemd::NODE_RUNTIME_ROOT, ver);
+        let version = if Path::new(&managed).exists() {
+            first_line_output(&managed, &["-v"]).unwrap_or_else(|| format!("v{ver}"))
+        } else if let Some(sys) = first_line_output("node", &["-v"]) {
+            if sys.starts_with(&format!("v{ver}.")) {
+                sys
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        items.push(RuntimeStatusItem {
+            id: format!("node-{ver}"),
+            label: format!("Node.js {ver} LTS"),
+            category: "node".into(),
+            installed: !version.is_empty(),
+            version,
+            service_active: None,
+            installable: true,
+        });
+    }
+
+    let uv_bin = "/usr/local/bin/uv";
+    let py_ver = if Path::new(uv_bin).exists() {
+        first_line_output(uv_bin, &["--version"]).unwrap_or_else(|| "uv".into())
+    } else {
+        first_line_output("python3", &["--version"]).unwrap_or_default()
+    };
+    items.push(RuntimeStatusItem {
+        id: "python-3.12".into(),
+        label: "Python 3.12 (uv)".into(),
+        category: "python".into(),
+        installed: !py_ver.is_empty(),
+        version: py_ver,
+        service_active: None,
+        installable: true,
+    });
+
+    let go_managed = format!("{}/1.24/bin/go", crate::runtime::systemd::GO_RUNTIME_ROOT);
+    let go_ver = if Path::new(&go_managed).exists() {
+        first_line_output(&go_managed, &["version"]).unwrap_or_else(|| "go1.24".into())
+    } else {
+        first_line_output("go", &["version"]).unwrap_or_default()
+    };
+    items.push(RuntimeStatusItem {
+        id: "go-1.24".into(),
+        label: "Go 1.24".into(),
+        category: "go".into(),
+        installed: !go_ver.is_empty(),
+        version: go_ver,
+        service_active: None,
+        installable: true,
+    });
+
+    let rustc_bin = format!("{}/cargo/bin/rustc", crate::runtime::systemd::RUST_RUNTIME_ROOT);
+    let rust_ver = if Path::new(&rustc_bin).exists() {
+        first_line_output(&rustc_bin, &["--version"]).unwrap_or_else(|| "rustc".into())
+    } else {
+        first_line_output("rustc", &["--version"]).unwrap_or_default()
+    };
+    items.push(RuntimeStatusItem {
+        id: "rust-stable".into(),
+        label: "Rust Toolchain (stable)".into(),
+        category: "rust".into(),
+        installed: !rust_ver.is_empty(),
+        version: rust_ver,
+        service_active: None,
+        installable: true,
+    });
+
+    let docker_ver = first_line_output("docker", &["--version"]).unwrap_or_default();
+    items.push(RuntimeStatusItem {
+        id: "docker-engine".into(),
+        label: "Docker Engine".into(),
+        category: "container".into(),
+        installed: !docker_ver.is_empty() || crate::security::find_binary("docker").is_some(),
+        version: docker_ver,
+        service_active: systemd_is_active("docker"),
+        installable: true,
+    });
+
+    let maria_bin = crate::security::find_binary("mariadb").or_else(|| crate::security::find_binary("mysql"));
+    let maria_ver = maria_bin
+        .as_deref()
+        .and_then(|b| first_line_output(b, &["--version"]))
+        .unwrap_or_default();
+    items.push(RuntimeStatusItem {
+        id: "mariadb".into(),
+        label: "MariaDB / MySQL".into(),
+        category: "database".into(),
+        installed: maria_bin.is_some(),
+        version: maria_ver,
+        service_active: if maria_bin.is_some() {
+            Some(
+                systemd_is_active("mariadb").unwrap_or(false)
+                    || systemd_is_active("mysql").unwrap_or(false),
+            )
+        } else {
+            None
+        },
+        installable: true,
+    });
+
+    let pg_bin = crate::security::find_binary("psql");
+    let pg_ver = pg_bin
+        .as_deref()
+        .and_then(|b| first_line_output(b, &["--version"]))
+        .unwrap_or_default();
+    items.push(RuntimeStatusItem {
+        id: "postgresql".into(),
+        label: "PostgreSQL".into(),
+        category: "database".into(),
+        installed: pg_bin.is_some(),
+        version: pg_ver,
+        service_active: if pg_bin.is_some() {
+            systemd_is_active("postgresql")
+        } else {
+            None
+        },
+        installable: true,
+    });
+
+    let mongo_bin = crate::security::find_binary("mongod")
+        .or_else(|| crate::security::find_binary("mongosh"))
+        .or_else(|| crate::security::find_binary("mongo"));
+    let mongo_ver = mongo_bin
+        .as_deref()
+        .and_then(|b| first_line_output(b, &["--version"]))
+        .unwrap_or_default();
+    items.push(RuntimeStatusItem {
+        id: "mongodb".into(),
+        label: "MongoDB".into(),
+        category: "database".into(),
+        installed: mongo_bin.is_some(),
+        version: mongo_ver,
+        service_active: if mongo_bin.is_some() {
+            Some(
+                systemd_is_active("mongod").unwrap_or(false)
+                    || systemd_is_active("mongodb").unwrap_or(false),
+            )
+        } else {
+            None
+        },
+        installable: true,
+    });
+
+    let redis_bin = crate::security::find_binary("redis-server")
+        .or_else(|| crate::security::find_binary("redis-cli"));
+    let redis_ver = redis_bin
+        .as_deref()
+        .and_then(|b| first_line_output(b, &["--version"]))
+        .unwrap_or_default();
+    items.push(RuntimeStatusItem {
+        id: "redis".into(),
+        label: "Redis".into(),
+        category: "database".into(),
+        installed: redis_bin.is_some(),
+        version: redis_ver,
+        service_active: if redis_bin.is_some() {
+            Some(
+                systemd_is_active("redis-server").unwrap_or(false)
+                    || systemd_is_active("redis").unwrap_or(false),
+            )
+        } else {
+            None
+        },
+        installable: true,
+    });
+
+    items
+}
 
 pub fn validate_runtime_label(label: &str) -> Result<(&'static str, String), String> {
     let raw = label.trim().to_ascii_lowercase();
@@ -19,6 +270,18 @@ pub fn validate_runtime_label(label: &str) -> Result<(&'static str, String), Str
     }
     if raw == "nginx" || raw.starts_with("nginx-") {
         return Ok(("nginx", "stable".to_string()));
+    }
+    if raw == "mariadb" || raw == "mysql" {
+        return Ok(("mariadb", "stable".to_string()));
+    }
+    if raw == "postgresql" || raw == "postgres" {
+        return Ok(("postgresql", "stable".to_string()));
+    }
+    if raw == "mongodb" || raw == "mongo" {
+        return Ok(("mongodb", "8.0".to_string()));
+    }
+    if raw == "redis" {
+        return Ok(("redis", "stable".to_string()));
     }
     if raw == "rust" || raw == "rust-stable" {
         return Ok(("rust", "stable".to_string()));
@@ -64,7 +327,7 @@ fn validate_kind_version(kind: &str, version: &str) -> Result<(), String> {
         "nodejs" if NODE_VERSIONS.contains(&version) => Ok(()),
         "python-uv" if PYTHON_VERSIONS.contains(&version) => Ok(()),
         "php" | "php-fpm" if PHP_VERSIONS.contains(&version) => Ok(()),
-        "nginx" | "docker" => Ok(()),
+        "nginx" | "docker" | "mariadb" | "postgresql" | "mongodb" | "redis" => Ok(()),
         _ => Err(format!("Runtime không hợp lệ hoặc không được hỗ trợ: {} {}", kind, version)),
     }
 }
@@ -231,6 +494,91 @@ pub fn install_host_runtime(kind: &str, version: &str, real: bool) -> Result<Str
             )?;
             Ok("Đã cài đặt & bật Docker Engine".to_string())
         }
+        "mariadb" => {
+            run_shell_checked(
+                "if command -v apt-get >/dev/null 2>&1; then \
+                   DEBIAN_FRONTEND=noninteractive apt-get update -y -q && \
+                   DEBIAN_FRONTEND=noninteractive apt-get install -y -q mariadb-server mariadb-client; \
+                 else \
+                   dnf install -y -q mariadb-server mariadb; \
+                 fi; \
+                 systemctl enable --now mariadb >/dev/null 2>&1 || systemctl enable --now mysql",
+            )?;
+            Ok("Đã cài đặt & bật MariaDB".to_string())
+        }
+        "postgresql" => {
+            run_shell_checked(
+                "if command -v apt-get >/dev/null 2>&1; then \
+                   DEBIAN_FRONTEND=noninteractive apt-get update -y -q && \
+                   DEBIAN_FRONTEND=noninteractive apt-get install -y -q postgresql postgresql-client; \
+                 else \
+                   dnf install -y -q postgresql-server postgresql && \
+                   if [ ! -f /var/lib/pgsql/data/PG_VERSION ]; then postgresql-setup --initdb; fi; \
+                 fi; \
+                 systemctl enable --now postgresql",
+            )?;
+            Ok("Đã cài đặt & bật PostgreSQL".to_string())
+        }
+        "redis" => {
+            run_shell_checked(
+                "if command -v apt-get >/dev/null 2>&1; then \
+                   DEBIAN_FRONTEND=noninteractive apt-get update -y -q && \
+                   DEBIAN_FRONTEND=noninteractive apt-get install -y -q redis-server; \
+                 else \
+                   dnf install -y -q redis; \
+                 fi; \
+                 systemctl enable --now redis-server >/dev/null 2>&1 || systemctl enable --now redis",
+            )?;
+            Ok("Đã cài đặt & bật Redis".to_string())
+        }
+        "mongodb" => {
+            if !Command::new("apt-get")
+                .arg("--version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+            {
+                return Err("Cài đặt tự động MongoDB 8.0 hiện chỉ hỗ trợ Debian/Ubuntu (apt-get).".into());
+            }
+            let os_release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+            let mut distro = "";
+            let mut codename = "";
+            for line in os_release.lines() {
+                if let Some(v) = line.strip_prefix("ID=") {
+                    distro = v.trim_matches('"');
+                } else if let Some(v) = line.strip_prefix("VERSION_CODENAME=") {
+                    codename = v.trim_matches('"');
+                }
+            }
+            let (repo_url, component) = match (distro, codename) {
+                ("debian", "bookworm" | "bullseye") => (
+                    format!("https://repo.mongodb.org/apt/debian {codename}/mongodb-org/8.0"),
+                    "main",
+                ),
+                ("ubuntu", "noble" | "jammy" | "focal") => (
+                    format!("https://repo.mongodb.org/apt/ubuntu {codename}/mongodb-org/8.0"),
+                    "multiverse",
+                ),
+                _ => {
+                    return Err(format!(
+                        "Hệ điều hành '{distro} {codename}' chưa có repo chính thức MongoDB 8.0 (hỗ trợ Debian 11/12, Ubuntu 20.04/22.04/24.04)."
+                    ));
+                }
+            };
+            let script = format!(
+                "set -e; \
+                 DEBIAN_FRONTEND=noninteractive apt-get update -y -q && \
+                 DEBIAN_FRONTEND=noninteractive apt-get install -y -q curl gnupg ca-certificates && \
+                 curl -fsSL https://www.mongodb.org/static/pgp/server-8.0.asc | gpg --batch --yes --dearmor -o /usr/share/keyrings/mongodb-server-8.0.gpg && \
+                 echo 'deb [ signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] {repo_url} {component}' > /etc/apt/sources.list.d/mongodb-org-8.0.list && \
+                 DEBIAN_FRONTEND=noninteractive apt-get update -y -q && \
+                 DEBIAN_FRONTEND=noninteractive apt-get install -y -q mongodb-org && \
+                 systemctl daemon-reload && \
+                 systemctl enable --now mongod"
+            );
+            run_shell_checked(&script)?;
+            Ok("Đã cài đặt & bật MongoDB 8.0".to_string())
+        }
         other => Err(format!("Runtime không được hỗ trợ: {}", other)),
     }
 }
@@ -370,4 +718,19 @@ pub fn execute_self_update(
         ver,
         &sha[..12]
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_database_runtime_labels_and_dry_run_install() {
+        for label in ["mariadb", "mysql", "postgresql", "postgres", "mongodb", "mongo", "redis"] {
+            let (kind, ver) = validate_runtime_label(label).expect(label);
+            let msg = install_host_runtime(kind, &ver, false).expect(label);
+            assert!(msg.contains("[DRY-RUN]"));
+        }
+        assert!(validate_runtime_label("ruby-3.3").is_err());
+    }
 }

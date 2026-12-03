@@ -2,7 +2,7 @@
 
 RustPanel là **panel quản lý VPS mã nguồn mở viết bằng Rust**. Bạn cài trên máy chủ của mình, mở `https://<IP-VPS>/panel` rồi đăng nhập bằng tên và mật khẩu cục bộ. Một VPS có thể tự hoạt động độc lập. XGO Cloud là lựa chọn khi cần quản lý nhiều máy từ một nơi.
 
-Từ bảng điều khiển, bạn có thể xem tải CPU, bộ nhớ, dung lượng đĩa, triển khai website từ Git và khởi động, dừng hoặc triển khai lại từng site. Biểu mẫu hỗ trợ website tĩnh, PHP, Node.js, Python, Go và Rust. Với ứng dụng đang chạy qua Docker Compose hoặc systemd, chọn **Reverse proxy** để Nginx chuyển tiếp tên miền tới cổng nội bộ của ứng dụng.
+Từ bảng điều khiển cục bộ (`rustpanel-local`), bạn có thể xem tải CPU, bộ nhớ, dung lượng đĩa, triển khai và điều khiển website từ Git (tĩnh, PHP, Node.js, Python, Go, Rust) hoặc **Reverse proxy**, quản lý tệp theo từng site, quản lý cơ sở dữ liệu MariaDB/PostgreSQL/MongoDB, đặt lịch Cron, điều khiển Docker &amp; Compose stack, cấu hình tường lửa/Fail2ban/quét mã độc, cài đặt runtime, nhập website từ aaPanel/CyberPanel và sao lưu mã hóa/khôi phục sang VPS mới.
 
 ## Cấu hình VPS và RAM
 
