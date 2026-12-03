@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+            elf_machine: 62
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+            elf_machine: 183
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release -p mpn-agent -p rustpanel-local
+
+      - name: Package and verify ELF headers
+        run: |
+          mkdir -p dist
+          cp target/release/mpn-agent "dist/mpn-agent-linux-${{ matrix.arch }}"
+          cp target/release/rustpanel-local "dist/rustpanel-local-linux-${{ matrix.arch }}"
+          python3 - "${{ matrix.elf_machine }}" dist/* <<'PY'
+          import sys
+          expected = int(sys.argv[1])
+          for path in sys.argv[2:]:
+              with open(path, "rb") as f:
+                  hdr = f.read(20)
+              if hdr[:7] != b"\x7fELF\x02\x01\x01" or int.from_bytes(hdr[18:20], "little") != expected:
+                  sys.exit(f"Invalid ELF architecture for {path}")
+          print("ELF check passed for all packaged binaries.")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.arch }}
+          path: dist/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: |
+          sha256sum mpn-agent-linux-* rustpanel-local-linux-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/mpn-agent-linux-*
+            release-assets/rustpanel-local-linux-*
+            release-assets/SHA256SUMS
+          generate_release_notes: true

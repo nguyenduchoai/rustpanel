@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Build Rust workspace binaries
+        run: cargo build --workspace
+
+      - name: Check JavaScript syntax
+        run: |
+          for f in crates/rustpanel-local/web/*.js; do
+            node --check "$f"
+          done
+
+      - name: Verify strict CSP compliance in index.html
+        run: |
+          python3 - <<'PY'
+          import re, sys
+          html = open("crates/rustpanel-local/web/index.html", encoding="utf-8").read()
+          bad = []
+          if re.search(r'\son[a-z]+\s*=', html, re.I):
+              bad.append("inline event handler attribute found")
+          if re.search(r'\sstyle\s*=', html, re.I):
+              bad.append("inline style attribute found")
+          for m in re.finditer(r'<script\b([^>]*)>', html, re.I):
+              if not re.search(r'\bsrc\s*=', m.group(1), re.I):
+                  bad.append("inline <script> without src found")
+          if bad:
+              sys.exit("CSP violation: " + "; ".join(bad))
+          print("CSP static check passed.")
+          PY
