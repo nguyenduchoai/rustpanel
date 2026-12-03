@@ -65,7 +65,7 @@ Dùng VPS **Debian hoặc Ubuntu có systemd**, CPU `x86_64` hoặc `aarch64`, c
 1. Tải bản phát hành. Thay IP minh họa `203.0.113.10` bằng địa chỉ mà trình duyệt của bạn dùng để tới VPS.
 
    ```sh
-   git clone --depth 1 --branch v0.3.1 https://github.com/nguyenduchoai/rustpanel.git
+   git clone --depth 1 --branch v0.4.0 https://github.com/nguyenduchoai/rustpanel.git
    cd rustpanel
    sudo ./scripts/install-local.sh --ip 203.0.113.10 --user admin
    ```
@@ -73,7 +73,7 @@ Dùng VPS **Debian hoặc Ubuntu có systemd**, CPU `x86_64` hoặc `aarch64`, c
 2. Nhập mật khẩu Panel khi được hỏi. Mật khẩu này độc lập với tài khoản SSH. Trình cài chọn đúng binary cho CPU, đối chiếu SHA-256 và in URL cùng dấu vân tay SHA-256 của chứng chỉ.
 3. Mở `https://203.0.113.10/panel` bằng IP thật và đăng nhập. Mặc định trình cài tạo chứng chỉ tự ký chứa IP. Nếu trình duyệt yêu cầu xác nhận, đối chiếu dấu vân tay với kết quả trên console tin cậy của VPS. Nếu đã có chứng chỉ được trình duyệt tin cậy cho IP, truyền thêm `--cert /đường/dẫn/fullchain.pem --key /đường/dẫn/privkey.pem`. Chạy lại với hai đường dẫn này sau khi gia hạn chứng chỉ riêng.
 
-Để nâng một bản cài chuẩn từ v0.2.x hoặc v0.3.0, sao lưu dữ liệu Panel, webroot, database của các site và cấu hình Nginx. Tải tag `v0.3.1` vào thư mục mới rồi chạy lại trình cài với cùng IP. Nếu đang dùng chứng chỉ riêng, truyền lại `--cert` và `--key`. Tài khoản quản trị hiện có được giữ khi nâng cấp.
+Để nâng một bản cài chuẩn từ v0.2.x hoặc v0.3.x, sao lưu dữ liệu Panel, webroot, database của các site và cấu hình Nginx. Tải tag `v0.4.0` vào thư mục mới rồi chạy lại trình cài với cùng IP. Nếu đang dùng chứng chỉ riêng, truyền lại `--cert` và `--key`. Tài khoản quản trị hiện có được giữ khi nâng cấp.
 
 Từ v0.3.1, vhost của Panel chọn chứng chỉ IP cho cả trình duyệt kết nối bằng IP trực tiếp sau khi VPS có thêm website HTTPS. Nếu Panel và các dịch vụ khác cùng dùng một vhost IP do quản trị viên tự cấu hình, hãy giữ các `location` và đường dẫn gia hạn chứng chỉ trong vhost đó. Cấu hình `default_server` trên listener 443 phục vụ IP và chỉ định chứng chỉ có IP trong SAN. Kiểm tra bằng `nginx -t` trước khi reload, rồi mở cả `https://<IP-VPS>/panel` và từng tên miền HTTPS.
 
@@ -113,7 +113,7 @@ Khi thay app systemd đang chạy sau Nginx do Panel tạo, bản cũ tiếp t�
 
 ## Sao lưu website từ /panel
 
-Trên nhánh phát triển, mở **Website → Sao lưu** để tạo snapshot mã hóa, đặt lịch, khôi phục ra thư mục riêng hoặc **khôi phục cả website sang VPS mới**. Với ứng dụng Compose đã đăng ký service web và PostgreSQL, RustPanel khôi phục mã nguồn, image, database và quyền dữ liệu vào volume mới, sau đó kiểm tra web và cấu hình HTTPS cho tên miền đích. VPS mới chỉ cần truy cập được kho và có khóa giải mã. Tính năng dùng **rustic** viết bằng Rust, chạy trong gói Community cục bộ. Bản phát hành v0.3.1 có trước tính năng này. [Cấu hình kho ngoài VPS, phạm vi hỗ trợ và diễn tập khôi phục](docs/sao-luu-website.md)
+Từ v0.4.0, mở **Website → Sao lưu** để tạo snapshot mã hóa, đặt lịch, khôi phục ra thư mục riêng hoặc **khôi phục cả website sang VPS mới**. Với ứng dụng Compose đã đăng ký service web và PostgreSQL, RustPanel khôi phục mã nguồn, image, database và quyền dữ liệu vào volume mới, sau đó kiểm tra web và cấu hình HTTPS cho tên miền đích. VPS mới chỉ cần truy cập được kho và có khóa giải mã. Tính năng dùng **rustic** viết bằng Rust, chạy trong gói Community cục bộ. [Cấu hình kho ngoài VPS, phạm vi hỗ trợ và diễn tập khôi phục](docs/sao-luu-website.md)
 
 Với WordPress nhập từ aaPanel hoặc CyberPanel, mỗi bản sao gồm tệp web, ảnh, cấu hình triển khai và bản dump MariaDB nhất quán. Ứng dụng Docker Compose có PostgreSQL riêng được hỗ trợ qua ánh xạ thư mục app và volume database. Khi khôi phục, Panel kiểm tra SHA-256, quyền và chủ sở hữu tệp trước khi trả đường dẫn kết quả. [Công cụ rustic](https://github.com/rustic-rs/rustic)
 
@@ -123,7 +123,7 @@ Trên `/panel` của XGO Cloud, chọn **Thêm VPS Mới (SSH)**, nhập IP, c�
 
 Panel cục bộ quản lý các site được tạo qua giao diện của nó. Nếu đường kết nối tới Cloud bị gián đoạn, bạn vẫn có thể mở Panel cục bộ bằng IP, dùng SSH và vận hành các website trên VPS. Bản Agent `v0.1.0` chỉ hỗ trợ điều khiển từ Cloud. Chế độ đăng nhập trực tiếp bằng IP có từ `v0.2.0`.
 
-Ở bản phát triển này, các biến môi trường Cloud cấu hình cho ứng dụng Node.js, Python, Go và Rust chạy bằng systemd nằm trong `/etc/mpn/service-env/<site>.env`, do root sở hữu, quyền `0600`. Khi nâng từ v0.3.1, cập nhật cả agent và root helper rồi triển khai lại từng site dùng biến môi trường để thay unit cũ. Thay các khóa hoặc mật khẩu DB đã từng lưu trong unit cũ sau khi app chạy lại.
+Từ v0.4.0, các biến môi trường Cloud cấu hình cho ứng dụng Node.js, Python, Go và Rust chạy bằng systemd nằm trong `/etc/mpn/service-env/<site>.env`, do root sở hữu, quyền `0600`. Khi nâng từ v0.3.1, cập nhật cả agent và root helper rồi triển khai lại từng site dùng biến môi trường để thay unit cũ. Thay các khóa hoặc mật khẩu DB đã từng lưu trong unit cũ sau khi app chạy lại.
 
 ## Tự biên dịch
 
