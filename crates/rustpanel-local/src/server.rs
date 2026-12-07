@@ -16,41 +16,173 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use chrono::{DateTime, Utc};
 use mpn_agent::{collect_local_telemetry, root_client};
 use mpn_protocol::{NodeTelemetry, RootRequest, SiteConfig, SiteLogKind};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::VecDeque,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+const MAX_TELEMETRY_HISTORY: usize = 60;
+
+#[derive(Clone, Serialize)]
+pub(crate) struct TelemetryPoint {
+    timestamp: DateTime<Utc>,
+    cpu_usage_percent: f32,
+    ram_percent: f32,
+    disk_percent: f32,
+}
+
+impl TelemetryPoint {
+    fn from_telemetry(sample: &NodeTelemetry) -> Self {
+        let ram_percent = if sample.ram_total_mb > 0 {
+            ((sample.ram_used_mb as f64 / sample.ram_total_mb as f64) * 100.0).clamp(0.0, 100.0)
+                as f32
+        } else {
+            0.0
+        };
+        let disk_percent = if sample.disk_total_gb > 0.0 {
+            ((sample.disk_used_gb / sample.disk_total_gb) * 100.0).clamp(0.0, 100.0) as f32
+        } else {
+            0.0
+        };
+        Self {
+            timestamp: sample.timestamp,
+            cpu_usage_percent: sample.cpu_usage_percent.clamp(0.0, 100.0),
+            ram_percent,
+            disk_percent,
+        }
+    }
+}
+
 struct Operations {
     sites: Arc<SiteManager>,
     root_socket: String,
     telemetry: Mutex<Option<(Instant, NodeTelemetry)>>,
+    history: Mutex<VecDeque<TelemetryPoint>>,
 }
 
 impl Operations {
+    async fn record_point(&self, point: TelemetryPoint) {
+        let mut history = self.history.lock().await;
+        if let Some(last) = history.back() {
+            if (point.timestamp - last.timestamp).num_seconds().abs() < 10 {
+                return;
+            }
+        }
+        history.push_back(point);
+        while history.len() > MAX_TELEMETRY_HISTORY {
+            history.pop_front();
+        }
+    }
+
+    async fn record_history(&self, sample: &NodeTelemetry) {
+        self.record_point(TelemetryPoint::from_telemetry(sample))
+            .await;
+    }
+
     async fn telemetry(&self) -> Result<NodeTelemetry, ApiError> {
-        let mut cache = self.telemetry.lock().await;
-        if let Some((updated, sample)) = cache.as_ref() {
-            if updated.elapsed() < Duration::from_secs(15) {
-                return Ok(sample.clone());
+        {
+            let cache = self.telemetry.lock().await;
+            if let Some((updated, sample)) = cache.as_ref() {
+                if updated.elapsed() < Duration::from_secs(15) {
+                    let cached = sample.clone();
+                    drop(cache);
+                    if self.history.lock().await.is_empty() {
+                        self.record_history(&cached).await;
+                    }
+                    return Ok(cached);
+                }
             }
         }
         let sample = tokio::task::spawn_blocking(collect_local_telemetry)
             .await
             .map_err(|_| ApiError::internal())?;
-        *cache = Some((Instant::now(), sample.clone()));
+        {
+            let mut cache = self.telemetry.lock().await;
+            *cache = Some((Instant::now(), sample.clone()));
+        }
+        self.record_history(&sample).await;
         Ok(sample)
     }
+
+    async fn telemetry_history(&self) -> Vec<TelemetryPoint> {
+        self.history.lock().await.iter().cloned().collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn sample_lightweight_point() -> Option<TelemetryPoint> {
+    fn round_1(v: f32) -> f32 {
+        (v * 10.0).round() / 10.0
+    }
+
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get() as f32)
+        .unwrap_or(4.0);
+    let load_1m = std::fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse::<f32>().ok()))?;
+    let cpu_usage_percent = round_1(((load_1m / cores) * 100.0).clamp(0.5, 100.0));
+
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let mut total_kb = 0u64;
+    let mut avail_kb = 0u64;
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            avail_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+        }
+    }
+    let ram_percent = if total_kb > 0 {
+        let used_kb = total_kb.saturating_sub(avail_kb);
+        round_1(((used_kb as f64 / total_kb as f64) * 100.0).clamp(0.0, 100.0) as f32)
+    } else {
+        0.0
+    };
+
+    // SAFETY: `stat` is POD initialized cleanly with `zeroed`, and `c"/"` is a static NUL-terminated path.
+    let disk_percent = unsafe {
+        let mut stat: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(c"/".as_ptr(), &mut stat) == 0 && stat.f_blocks > 0 {
+            let used = stat.f_blocks.saturating_sub(stat.f_bavail);
+            round_1(((used as f64 / stat.f_blocks as f64) * 100.0).clamp(0.0, 100.0) as f32)
+        } else {
+            0.0
+        }
+    };
+
+    Some(TelemetryPoint {
+        timestamp: Utc::now(),
+        cpu_usage_percent,
+        ram_percent,
+        disk_percent,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sample_lightweight_point() -> Option<TelemetryPoint> {
+    None
 }
 
 #[derive(Serialize)]
 struct Overview {
     telemetry: NodeTelemetry,
+    telemetry_history: Vec<TelemetryPoint>,
     helper_online: bool,
     sites: Vec<SiteSummary>,
 }
@@ -61,8 +193,11 @@ async fn overview(State(ops): State<Arc<Operations>>) -> Result<Json<Overview>, 
         root_client::call_root(&ops.root_socket, &RootRequest::Ping, Duration::from_secs(2)),
         ops.sites.list(),
     );
+    let telemetry = telemetry?;
+    let telemetry_history = ops.telemetry_history().await;
     Ok(Json(Overview {
-        telemetry: telemetry?,
+        telemetry,
+        telemetry_history,
         helper_online: helper.is_ok_and(|reply| reply.ok),
         sites: sites?,
     }))
@@ -204,7 +339,26 @@ pub fn router(
         sites: sites.clone(),
         root_socket: root_socket.clone(),
         telemetry: Mutex::new(None),
+        history: Mutex::new(VecDeque::with_capacity(MAX_TELEMETRY_HISTORY)),
     });
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let weak_ops = Arc::downgrade(&operations);
+        handle.spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(30));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let Some(ops) = weak_ops.upgrade() else {
+                    break;
+                };
+                if let Ok(Some(point)) = tokio::task::spawn_blocking(sample_lightweight_point).await
+                {
+                    ops.record_point(point).await;
+                }
+            }
+        });
+    }
     let protected = Router::new()
         .route("/panel/api/session", get(auth::current))
         .route("/panel/api/logout", post(auth::logout))
@@ -373,4 +527,97 @@ pub fn router(
         })
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(origin, protect_origin))
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use chrono::Duration as ChronoDuration;
+
+    fn sample_telemetry(
+        timestamp: DateTime<Utc>,
+        cpu: f32,
+        ram_used: u64,
+        ram_total: u64,
+        disk_used: f32,
+        disk_total: f32,
+    ) -> NodeTelemetry {
+        NodeTelemetry {
+            cpu_usage_percent: cpu,
+            ram_used_mb: ram_used,
+            ram_total_mb: ram_total,
+            disk_used_gb: disk_used,
+            disk_total_gb: disk_total,
+            load_avg_1m: 0.5,
+            os_distro: "Debian 12".into(),
+            arch: "aarch64".into(),
+            kernel_version: "6.1".into(),
+            uptime_seconds: 120,
+            installed_runtimes: vec![],
+            docker: None,
+            security: None,
+            timestamp,
+        }
+    }
+
+    #[test]
+    fn from_telemetry_clamps_percentages() {
+        let now = Utc::now();
+        let point = TelemetryPoint::from_telemetry(&sample_telemetry(now, 145.0, 2048, 1024, -1.0, 10.0));
+        assert_eq!(point.cpu_usage_percent, 100.0);
+        assert_eq!(point.ram_percent, 100.0);
+        assert_eq!(point.disk_percent, 0.0);
+
+        let zero_totals = TelemetryPoint::from_telemetry(&sample_telemetry(now, -5.0, 100, 0, 10.0, 0.0));
+        assert_eq!(zero_totals.cpu_usage_percent, 0.0);
+        assert_eq!(zero_totals.ram_percent, 0.0);
+        assert_eq!(zero_totals.disk_percent, 0.0);
+    }
+
+    #[tokio::test]
+    async fn record_point_dedups_within_10s_and_caps_at_60() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("root.sock").to_str().unwrap().to_owned();
+        let sites = SiteManager::new(dir.path().join("data"), socket.clone(), "127.0.0.1".into(), 443).unwrap();
+        let ops = Operations {
+            sites: Arc::new(sites),
+            root_socket: socket,
+            telemetry: Mutex::new(None),
+            history: Mutex::new(VecDeque::with_capacity(MAX_TELEMETRY_HISTORY)),
+        };
+
+        let base = Utc::now() - ChronoDuration::hours(2);
+        ops.record_point(TelemetryPoint {
+            timestamp: base,
+            cpu_usage_percent: 10.0,
+            ram_percent: 20.0,
+            disk_percent: 30.0,
+        })
+        .await;
+        // Within 10 seconds -> skipped
+        ops.record_point(TelemetryPoint {
+            timestamp: base + ChronoDuration::seconds(5),
+            cpu_usage_percent: 99.0,
+            ram_percent: 99.0,
+            disk_percent: 99.0,
+        })
+        .await;
+        assert_eq!(ops.telemetry_history().await.len(), 1);
+        assert_eq!(ops.telemetry_history().await[0].cpu_usage_percent, 10.0);
+
+        // Push 65 more spaced by 30s -> capped cleanly at 60 keeping latest entries
+        for i in 1..=65 {
+            ops.record_point(TelemetryPoint {
+                timestamp: base + ChronoDuration::seconds(i * 30),
+                cpu_usage_percent: i as f32,
+                ram_percent: 25.0,
+                disk_percent: 35.0,
+            })
+            .await;
+        }
+        let history = ops.telemetry_history().await;
+        assert_eq!(history.len(), MAX_TELEMETRY_HISTORY);
+        assert_eq!(history.first().unwrap().cpu_usage_percent, 6.0);
+        assert_eq!(history.last().unwrap().cpu_usage_percent, 65.0);
+    }
 }

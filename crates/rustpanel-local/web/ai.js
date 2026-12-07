@@ -428,6 +428,11 @@
     }
   });
 
+  document.addEventListener("rustpanel-view-changed", (ev) => {
+    const view = ev.detail?.view || "overview";
+    byId("ai-context-pill").textContent = "Đang xem: " + view;
+  });
+
   document.addEventListener("rustpanel-overview-loaded", () => {
     renderMcpSnippet();
     if (!initialLoaded) {

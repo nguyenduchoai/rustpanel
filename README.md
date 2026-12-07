@@ -65,7 +65,7 @@ Dùng VPS **Debian hoặc Ubuntu có systemd**, CPU `x86_64` hoặc `aarch64`, c
 1. Tải bản phát hành. Thay IP minh họa `203.0.113.10` bằng địa chỉ mà trình duyệt của bạn dùng để tới VPS.
 
    ```sh
-   git clone --depth 1 --branch v1.0.0 https://github.com/nguyenduchoai/rustpanel.git
+   git clone --depth 1 --branch v1.0.1 https://github.com/nguyenduchoai/rustpanel.git
    cd rustpanel
    sudo ./scripts/install-local.sh --ip 203.0.113.10 --user admin
    ```
@@ -73,7 +73,7 @@ Dùng VPS **Debian hoặc Ubuntu có systemd**, CPU `x86_64` hoặc `aarch64`, c
 2. Nhập mật khẩu Panel khi được hỏi. Mật khẩu này độc lập với tài khoản SSH. Trình cài chọn đúng binary cho CPU, đối chiếu SHA-256 và in URL cùng dấu vân tay SHA-256 của chứng chỉ.
 3. Mở `https://203.0.113.10/panel` bằng IP thật và đăng nhập. Mặc định trình cài tạo chứng chỉ tự ký chứa IP. Nếu trình duyệt yêu cầu xác nhận, đối chiếu dấu vân tay với kết quả trên console tin cậy của VPS. Nếu đã có chứng chỉ được trình duyệt tin cậy cho IP, truyền thêm `--cert /đường/dẫn/fullchain.pem --key /đường/dẫn/privkey.pem`. Chạy lại với hai đường dẫn này sau khi gia hạn chứng chỉ riêng.
 
-Để nâng một bản cài chuẩn từ v0.2.x, v0.3.x hoặc v0.4.x, sao lưu dữ liệu Panel, webroot, database của các site và cấu hình Nginx. Tải tag `v1.0.0` vào thư mục mới rồi chạy lại trình cài với cùng IP. Nếu đang dùng chứng chỉ riêng, truyền lại `--cert` và `--key`. Tài khoản quản trị và dữ liệu hiện có được giữ nguyên khi nâng cấp.
+Để nâng một bản cài chuẩn từ v0.2.x, v0.3.x, v0.4.x hoặc v1.0.0, sao lưu dữ liệu Panel, webroot, database của các site và cấu hình Nginx. Tải tag `v1.0.1` vào thư mục mới rồi chạy lại trình cài với cùng IP. Nếu đang dùng chứng chỉ riêng, truyền lại `--cert` và `--key`. Tài khoản quản trị và dữ liệu hiện có được giữ nguyên khi nâng cấp.
 
 Từ v0.3.1, vhost của Panel chọn chứng chỉ IP cho cả trình duyệt kết nối bằng IP trực tiếp sau khi VPS có thêm website HTTPS. Nếu Panel và các dịch vụ khác cùng dùng một vhost IP do quản trị viên tự cấu hình, hãy giữ các `location` và đường dẫn gia hạn chứng chỉ trong vhost đó. Cấu hình `default_server` trên listener 443 phục vụ IP và chỉ định chứng chỉ có IP trong SAN. Kiểm tra bằng `nginx -t` trước khi reload, rồi mở cả `https://<IP-VPS>/panel` và từng tên miền HTTPS.
 
@@ -111,9 +111,9 @@ Khi triển khai lại từ Git, Panel chỉ cập nhật theo kiểu fast-forwa
 
 Khi thay app systemd đang chạy sau Nginx do Panel tạo, bản cũ tiếp tục nhận truy cập qua một cổng loopback trong lúc khởi động bản mới. Nếu kết nối cũ còn truyền dữ liệu khi hết thời gian chờ, Panel giữ bản đang phục vụ để quản trị viên có thể thử lại sau. Panel thử cấu hình TLS mới trên loopback, rồi xác nhận đúng mã phiên bản qua địa chỉ chính thức. Nếu helper bị ngắt giữa chừng, lần khởi động sau tự đọc nhật ký để khôi phục. Nếu bản mới đã có thể nhận ghi trước khi kiểm tra cuối thất bại, thư mục của lần triển khai đó được giữ để đối chiếu.
 
-## Trợ lý AI & MCP Server (`v1.0.0`)
+## Trợ lý AI & MCP Server (`v1.0.0+`)
 
-RustPanel `v1.0.0` tích hợp **Trợ lý AI BYOK** ngay trong panel (`0 MB RAM` khi rảnh, hỗ trợ **Claude / Anthropic**, **GPT / OpenRouter / Ollama**, và **Google Gemini**) có tự động chuyển dự phòng khi lỗi hoặc hết quota:
+RustPanel tích hợp **Trợ lý AI BYOK** ngay trong panel (`0 MB RAM` khi rảnh, hỗ trợ **Claude / Anthropic**, **GPT / OpenRouter / Ollama**, và **Google Gemini**) có tự động chuyển dự phòng khi lỗi hoặc hết quota:
 
 - **Phân tích tấn công & Quét cổng (`Bảo mật → Phân tích tấn công & Quét cổng`)**: Trình thu thập viết bằng Rust kiểm tra cổng lắng nghe công khai (`0.0.0.0`), mẫu log Nginx 4xx/5xx/probe, cảnh báo ModSecurity WAF và Fail2ban trước khi gửi bản tóm tắt đã che secret tới AI.
 - **3 chế độ bảo vệ**: `Plan` (chỉ đọc), `Guarded` *(mặc định — hiện nút Duyệt 1-click cho Admin xác nhận trước khi `mpn-root` chạy)*, và `Auto` (tự chặn IP tấn công theo policy + thông báo Telegram/Webhook).

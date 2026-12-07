@@ -182,6 +182,14 @@
       const data = await request("security", { active });
       if (session !== active) return;
       renderPosture(data);
+      const p = data?.posture || data || {};
+      document.dispatchEvent(new CustomEvent("rustpanel-module-summary", {
+        detail: {
+          module: "sec",
+          value: p.firewall_active ? "Đang bật" : "Chưa bật",
+          meta: "Tường lửa (" + (p.firewall_backend || "none") + ") · Fail2ban " + (p.fail2ban_active ? "bật" : "tắt"),
+        },
+      }));
       msg();
     } catch (e) {
       if (session === active) msg(e.message, true);

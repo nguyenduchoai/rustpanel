@@ -95,7 +95,7 @@
     const view = epoch; busy = true; setControls(); msg();
     try {
       await request("backups/schedules", { active: session, body });
-      if (alive(view)) { msg(body.hour_utc === null ? "Đã tắt lịch." : "Đã lưu lịch sao lưu."); await refresh(view); }
+      if (alive(view)) { msg(body.hour_utc === null ? "Đã tắt lịch." : "Đã lưu lịch sao lưu."); await refresh(view); document.dispatchEvent(new Event("rustpanel-backups-updated")); }
     } catch (e) { if (alive(view)) msg(e.message, true); }
     finally { if (alive(view)) { busy = false; setControls(); } }
   }
@@ -126,6 +126,7 @@
     epoch++; clearInterval(timer); reading = busy = false; clearSnapshots();
     byId("backup-history").replaceChildren(); byId("backup-schedules").replaceChildren();
     site.replaceChildren(); profile.replaceChildren(); msg(); setControls();
+    if (session) document.dispatchEvent(new Event("rustpanel-backups-updated"));
   });
   document.addEventListener("rustpanel-session-changed", () => { keys.clear(); if (dialog.open) dialog.close(); });
 })();

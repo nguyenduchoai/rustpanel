@@ -113,6 +113,7 @@ function showLogin(message = "") {
   byId("connecting").hidden = true;
   byId("dashboard").hidden = true;
   byId("login-view").hidden = false;
+  resetOverviewExtras();
   notice("login-error", message, true);
   byId(previousUsername ? "password" : "username").focus();
 }
@@ -138,8 +139,12 @@ function enterDashboard(credentials) {
   notice("dashboard-status"); notice("dashboard-error");
   byId("updated-at").textContent = "";
   renderTelemetry({}, null);
+  renderResourceCharts([]);
   renderSites();
-  byId("overview-title").focus({ preventScroll: true });
+  const initialView = typeof window.rustpanelShowView === "function"
+    ? window.rustpanelShowView(location.hash.replace("#", "") || "overview", { updateHash: false })
+    : "overview";
+  if (initialView === "overview") byId("overview-title").focus({ preventScroll: true });
   refresh();
 }
 
@@ -227,6 +232,196 @@ function renderTelemetry(data, helperOnline) {
   byId("machine-facts").hidden = !os && !uptime;
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+let lastBackupCheck = 0;
+let lastBackupSiteKey = "";
+let backupCheckTask = null;
+
+function resetOverviewExtras() {
+  lastBackupCheck = 0;
+  lastBackupSiteKey = "";
+  backupCheckTask = null;
+  const banner = byId("backup-alert-banner");
+  if (banner) banner.hidden = true;
+  for (const key of ["sites", "db", "docker", "sec"]) {
+    const val = byId("sum-" + key + "-value");
+    const meta = byId("sum-" + key + "-meta");
+    if (val) val.textContent = "—";
+    if (meta) meta.textContent = "Đang tải…";
+  }
+  renderResourceCharts([]);
+}
+
+function updateSiteSummary() {
+  const valEl = byId("sum-sites-value");
+  const metaEl = byId("sum-sites-meta");
+  if (!valEl || !metaEl) return;
+  if (!haveOverview) {
+    valEl.textContent = "—";
+    metaEl.textContent = "Đang tải…";
+    return;
+  }
+  let running = 0;
+  let failed = 0;
+  let stopped = 0;
+  for (const s of sites.values()) {
+    if (s.status === "running") running++;
+    else if (s.status === "failed") failed++;
+    else if (s.status === "stopped") stopped++;
+  }
+  valEl.textContent = String(sites.size);
+  if (sites.size === 0) {
+    metaEl.textContent = "Chưa có website";
+  } else {
+    const parts = [running + " chạy"];
+    if (failed) parts.push(failed + " lỗi");
+    else if (stopped) parts.push(stopped + " dừng");
+    metaEl.textContent = parts.join(" · ");
+  }
+}
+
+function renderSingleChart(key, values) {
+  const svg = byId("chart-" + key + "-svg");
+  const nowEl = byId("chart-" + key + "-now");
+  const rangeEl = byId("chart-" + key + "-range");
+  if (!svg || !nowEl || !rangeEl) return;
+  svg.replaceChildren();
+
+  const w = 280;
+  const h = 96;
+  const padX = 4;
+  const topY = 8;
+  const botY = 88;
+  const spanY = botY - topY;
+  const yFor = (val) => botY - (Math.max(0, Math.min(100, val)) / 100) * spanY;
+
+  for (const pct of [25, 50, 75]) {
+    const line = document.createElementNS(SVG_NS, "line");
+    const gy = yFor(pct).toFixed(1);
+    line.setAttribute("class", "chart-gridline");
+    line.setAttribute("x1", String(padX));
+    line.setAttribute("y1", gy);
+    line.setAttribute("x2", String(w - padX));
+    line.setAttribute("y2", gy);
+    svg.append(line);
+  }
+
+  const clean = values.filter((v) => Number.isFinite(v));
+  if (!clean.length) {
+    nowEl.textContent = "—";
+    rangeEl.textContent = "Đang chờ mẫu dữ liệu";
+    return;
+  }
+
+  const pts = clean.length === 1
+    ? [[padX, yFor(clean[0])], [w - padX, yFor(clean[0])]]
+    : clean.map((v, i) => [
+        padX + (i / (clean.length - 1)) * (w - padX * 2),
+        yFor(v),
+      ]);
+
+  const lineD = pts
+    .map(([x, y], idx) => (idx === 0 ? "M" : "L") + x.toFixed(1) + " " + y.toFixed(1))
+    .join(" ");
+  const areaD = lineD
+    + " L" + pts[pts.length - 1][0].toFixed(1) + " " + botY.toFixed(1)
+    + " L" + pts[0][0].toFixed(1) + " " + botY.toFixed(1) + " Z";
+
+  const area = document.createElementNS(SVG_NS, "path");
+  area.setAttribute("class", "chart-area");
+  area.setAttribute("d", areaD);
+
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("class", "chart-line");
+  path.setAttribute("d", lineD);
+
+  const last = pts[pts.length - 1];
+  const dot = document.createElementNS(SVG_NS, "circle");
+  dot.setAttribute("class", "chart-dot");
+  dot.setAttribute("cx", last[0].toFixed(1));
+  dot.setAttribute("cy", last[1].toFixed(1));
+  dot.setAttribute("r", "3.5");
+
+  svg.append(area, path, dot);
+
+  const latest = clean[clean.length - 1];
+  const minVal = Math.min(...clean);
+  const maxVal = Math.max(...clean);
+  nowEl.textContent = percent(latest);
+  rangeEl.textContent =
+    "Thấp " + number.format(minVal) + "% · Cao " + number.format(maxVal) + "% · " + clean.length + " mẫu";
+}
+
+function renderResourceCharts(history) {
+  const list = Array.isArray(history) ? history : [];
+  renderSingleChart("cpu", list.map((p) => Number(p.cpu_usage_percent)));
+  renderSingleChart("ram", list.map((p) => Number(p.ram_percent)));
+  renderSingleChart("disk", list.map((p) => Number(p.disk_percent)));
+}
+
+async function refreshBackupAlert(force = false) {
+  const banner = byId("backup-alert-banner");
+  const textEl = byId("backup-alert-text");
+  if (!banner || !textEl || !session) return;
+
+  const activeSites = Array.from(sites.values())
+    .filter((s) => s.status !== "removed")
+    .map((s) => s.name)
+    .sort();
+
+  if (!activeSites.length) {
+    banner.hidden = true;
+    lastBackupSiteKey = "";
+    return;
+  }
+
+  const siteKey = activeSites.join(",");
+  if (!force && siteKey === lastBackupSiteKey && Date.now() - lastBackupCheck < 60000) return;
+  if (backupCheckTask) return backupCheckTask;
+
+  const active = session;
+  lastBackupSiteKey = siteKey;
+  lastBackupCheck = Date.now();
+
+  backupCheckTask = (async () => {
+    try {
+      const info = await request("backups", { active });
+      if (session !== active) return;
+      const eligible = Array.isArray(info.sites) && info.sites.length ? info.sites : activeSites;
+      const scheduled = new Set((info.schedules || []).map((p) => p.site));
+      const missing = eligible.filter((name) => !scheduled.has(name));
+      if (!missing.length) {
+        banner.hidden = true;
+        return;
+      }
+      const preview = missing.slice(0, 4).join(", ") + (missing.length > 4 ? " (+" + (missing.length - 4) + " khác)" : "");
+      const hasProfiles = Array.isArray(info.profiles) && info.profiles.length > 0;
+      textEl.textContent = hasProfiles
+        ? missing.length + " website chưa đặt lịch sao lưu hằng ngày: " + preview + "."
+        : "Chưa cấu hình kho sao lưu và " + missing.length + " website chưa có lịch sao lưu: " + preview + ".";
+      banner.hidden = false;
+    } catch {
+      if (session === active) banner.hidden = true;
+    } finally {
+      backupCheckTask = null;
+    }
+  })();
+  return backupCheckTask;
+}
+
+document.addEventListener("rustpanel-module-summary", (ev) => {
+  const d = ev.detail || {};
+  if (!d.module) return;
+  const val = byId("sum-" + d.module + "-value");
+  const meta = byId("sum-" + d.module + "-meta");
+  if (val && typeof d.value === "string") val.textContent = d.value;
+  if (meta && typeof d.meta === "string") meta.textContent = d.meta;
+});
+
+document.addEventListener("rustpanel-backups-updated", () => {
+  if (session) refreshBackupAlert(true);
+});
+
 function refresh() {
   const active = session;
   if (!active || refreshTask) return refreshTask;
@@ -241,6 +436,7 @@ function refresh() {
       if (!Array.isArray(overview.sites)) throw new Error("VPS trả về danh sách website không hợp lệ.");
       const data = overview.telemetry || {};
       renderTelemetry(data, overview.helper_online);
+      renderResourceCharts(overview.telemetry_history || []);
       const stamp = data.timestamp && new Date(data.timestamp);
       byId("updated-at").textContent = stamp && Number.isFinite(stamp.getTime()) ? "Cập nhật lúc " + clock.format(stamp) : "";
       sites.clear();
@@ -249,6 +445,7 @@ function refresh() {
       renderSites();
       updateDetails();
       notice("dashboard-error");
+      refreshBackupAlert(false);
       document.dispatchEvent(new Event("rustpanel-overview-loaded"));
     } catch (error) {
       if (session === active && overviewRevision === revision) {
@@ -325,6 +522,7 @@ function renderSites() {
   byId("site-empty").hidden = visible > 0;
   byId("empty-title").textContent = !haveOverview ? "Đang tải website…" : sites.size ? "Không tìm thấy website." : "Chưa có website";
   byId("empty-detail").textContent = !haveOverview ? "" : sites.size ? "Thử tìm bằng tên hoặc tên miền khác." : "Tạo website từ kho Git hoặc kết nối tới ứng dụng đang chạy trên VPS.";
+  updateSiteSummary();
 }
 
 function openDetails(name) {
@@ -746,11 +944,16 @@ for (const host of document.querySelectorAll(".host-value")) host.textContent = 
   const shell = byId("dashboard");
   const backdrop = byId("sidebar-backdrop");
   const navLinks = Array.from(document.querySelectorAll("#sidebar-nav a[data-nav]"));
+  const pages = Array.from(document.querySelectorAll(".view-page"));
+  const validViews = new Set(pages.map((p) => p.id));
+  const toggleBtn = byId("sidebar-toggle");
+  const toggleText = toggleBtn?.querySelector(".nav-text");
+  const storageKey = "rustpanel-sidebar-collapsed";
 
-  function setActiveNav(id) {
-    for (const a of navLinks) {
-      a.classList.toggle("active", a.dataset.nav === id);
-    }
+  function applyCollapsed(collapsed) {
+    shell?.classList.toggle("sidebar-collapsed", collapsed);
+    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", String(!collapsed));
+    if (toggleText) toggleText.textContent = collapsed ? "Mở rộng thanh bên" : "Thu gọn thanh bên";
   }
 
   function closeMobileMenu() {
@@ -758,9 +961,38 @@ for (const host of document.querySelectorAll(".host-value")) host.textContent = 
     if (backdrop) backdrop.hidden = true;
   }
 
-  byId("sidebar-toggle")?.addEventListener("click", () => {
-    const collapsed = shell?.classList.toggle("sidebar-collapsed");
-    byId("sidebar-toggle").textContent = collapsed ? "Mở rộng" : "Thu gọn thanh bên";
+  function showView(rawId, { updateHash = true } = {}) {
+    const id = validViews.has(rawId) ? rawId : "overview";
+    for (const sec of pages) {
+      sec.hidden = sec.id !== id;
+    }
+    for (const a of navLinks) {
+      const active = a.dataset.nav === id;
+      a.classList.toggle("active", active);
+      if (active) a.setAttribute("aria-current", "page");
+      else a.removeAttribute("aria-current");
+    }
+    const pill = byId("ai-context-pill");
+    if (pill) pill.textContent = "Đang xem: " + id;
+    if (updateHash && location.hash !== "#" + id) {
+      history.replaceState(null, "", "#" + id);
+    }
+    closeMobileMenu();
+    window.scrollTo({ top: 0, behavior: "instant" });
+    document.dispatchEvent(new CustomEvent("rustpanel-view-changed", { detail: { view: id } }));
+    return id;
+  }
+
+  window.rustpanelShowView = showView;
+
+  try {
+    if (localStorage.getItem(storageKey) === "1") applyCollapsed(true);
+  } catch {}
+
+  toggleBtn?.addEventListener("click", () => {
+    const collapsed = !shell?.classList.contains("sidebar-collapsed");
+    applyCollapsed(collapsed);
+    try { localStorage.setItem(storageKey, collapsed ? "1" : "0"); } catch {}
   });
 
   byId("sidebar-mobile-btn")?.addEventListener("click", () => {
@@ -769,17 +1001,32 @@ for (const host of document.querySelectorAll(".host-value")) host.textContent = 
   });
 
   backdrop?.addEventListener("click", closeMobileMenu);
+
+  byId("sidebar-brand")?.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    showView("overview");
+  });
+
   for (const a of navLinks) {
-    a.addEventListener("click", () => {
-      setActiveNav(a.dataset.nav);
-      closeMobileMenu();
+    a.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      showView(a.dataset.nav);
     });
   }
-  window.addEventListener("hashchange", () => {
-    const id = location.hash.replace("#", "") || "overview";
-    setActiveNav(id);
+
+  for (const card of document.querySelectorAll(".summary-card[data-goto]")) {
+    card.addEventListener("click", () => showView(card.dataset.goto));
+  }
+
+  byId("overview-open-backups")?.addEventListener("click", () => {
+    byId("open-backups")?.click();
   });
-  setActiveNav(location.hash.replace("#", "") || "overview");
+
+  window.addEventListener("hashchange", () => {
+    showView(location.hash.replace("#", "") || "overview", { updateHash: false });
+  });
+
+  showView(location.hash.replace("#", "") || "overview", { updateHash: false });
 })();
 
 configureForm();

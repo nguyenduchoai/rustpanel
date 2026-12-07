@@ -244,7 +244,11 @@
       pathInput.value = "";
       loadDir("");
     }
-    byId("files").scrollIntoView({ behavior: "smooth" });
+    if (typeof window.rustpanelShowView === "function") {
+      window.rustpanelShowView("files");
+    } else {
+      byId("files").scrollIntoView({ behavior: "smooth" });
+    }
   });
   document.addEventListener("rustpanel-session-changed", () => {
     loadedSite = "";

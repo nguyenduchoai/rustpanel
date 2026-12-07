@@ -114,6 +114,15 @@
       if (session !== active) return;
       renderStrip(data);
       renderContainers(data.containers);
+      const list = data.containers || [];
+      const runningCount = list.filter((c) => c.state === "running").length;
+      document.dispatchEvent(new CustomEvent("rustpanel-module-summary", {
+        detail: {
+          module: "docker",
+          value: data.available ? runningCount + "/" + list.length : "Tắt",
+          meta: data.available ? "Container chạy / tổng" : "Docker chưa bật",
+        },
+      }));
       msg(data.error || "", Boolean(data.error));
     } catch (e) {
       if (session === active) msg(e.message, true);

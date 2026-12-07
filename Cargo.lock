@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "mpn-agent"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "futures-util",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "mpn-protocol"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "serde",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "rustpanel-local"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "axum",
  "base64 0.22.1",

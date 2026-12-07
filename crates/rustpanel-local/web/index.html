@@ -61,31 +61,31 @@
     <a class="skip" href="#overview">Đến nội dung chính</a>
     <aside id="app-sidebar" class="sidebar" aria-label="Điều hướng chính">
       <div class="sidebar-head">
-        <a href="#overview" class="wordmark"><span class="brand-mark" aria-hidden="true"></span><span>RustPanel</span></a>
-        <span class="version-pill">v1.0.0</span>
+        <a href="#overview" class="wordmark" id="sidebar-brand" title="Tổng quan máy chủ"><span class="brand-mark" aria-hidden="true"></span><span class="brand-text">RustPanel</span></a>
+        <span class="version-pill">v1.0.1</span>
       </div>
       <nav id="sidebar-nav" class="sidebar-nav" aria-label="Điều hướng bảng quản trị">
         <div class="nav-group">
           <span class="nav-label">Hệ thống</span>
-          <a href="#overview" data-nav="overview">Tổng quan</a>
-          <a href="#websites" data-nav="websites">Website</a>
-          <a href="#files" data-nav="files">Quản lý Tệp</a>
+          <a href="#overview" data-nav="overview" title="Tổng quan máy chủ"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span class="nav-text">Tổng quan</span></a>
+          <a href="#websites" data-nav="websites" title="Website"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 0 0 18M12 3a14.5 14.5 0 0 1 0 18"/></svg><span class="nav-text">Website</span></a>
+          <a href="#files" data-nav="files" title="Quản lý Tệp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span class="nav-text">Quản lý Tệp</span></a>
         </div>
         <div class="nav-group">
           <span class="nav-label">Hạ tầng</span>
-          <a href="#databases" data-nav="databases">Cơ sở dữ liệu</a>
-          <a href="#runtimes" data-nav="runtimes">Runtime &amp; Dịch vụ</a>
-          <a href="#docker" data-nav="docker">Docker</a>
-          <a href="#cron" data-nav="cron">Tác vụ Cron</a>
+          <a href="#databases" data-nav="databases" title="Cơ sở dữ liệu"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg><span class="nav-text">Cơ sở dữ liệu</span></a>
+          <a href="#runtimes" data-nav="runtimes" title="Runtime &amp; Dịch vụ"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 15h3M1 9h3M1 15h3"/></svg><span class="nav-text">Runtime &amp; Dịch vụ</span></a>
+          <a href="#docker" data-nav="docker" title="Docker"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 20 7.5M12 12v9M12 12 4 7.5"/></svg><span class="nav-text">Docker</span></a>
+          <a href="#cron" data-nav="cron" title="Tác vụ Cron"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span class="nav-text">Tác vụ Cron</span></a>
         </div>
         <div class="nav-group">
           <span class="nav-label">Bảo mật &amp; AI</span>
-          <a href="#security" data-nav="security">Bảo mật &amp; Tường lửa</a>
-          <a href="#ai-center" data-nav="ai-center">Trợ lý AI &amp; MCP</a>
+          <a href="#security" data-nav="security" title="Bảo mật &amp; Tường lửa"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5.25 3.4 9.74 8 11 4.6-1.26 8-5.75 8-11V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg><span class="nav-text">Bảo mật &amp; Tường lửa</span></a>
+          <a href="#ai-center" data-nav="ai-center" title="Trợ lý AI &amp; MCP"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 1.7 4.3L18 9l-4.3 1.7L12 15l-1.7-4.3L6 9l4.3-1.7L12 3Z"/><path d="m5.5 16.5.8 1.9L8.2 19l-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.6.8-1.9Z"/></svg><span class="nav-text">Trợ lý AI &amp; MCP</span></a>
         </div>
       </nav>
       <div class="sidebar-foot">
-        <button type="button" id="sidebar-toggle" class="sidebar-collapse-btn">Thu gọn thanh bên</button>
+        <button type="button" id="sidebar-toggle" class="sidebar-collapse-btn" title="Thu gọn / Mở rộng thanh bên" aria-expanded="true"><svg class="nav-icon collapse-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg><span class="nav-text">Thu gọn thanh bên</span></button>
       </div>
     </aside>
     <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
@@ -104,7 +104,8 @@
     </header>
     <main class="content">
       <p id="dashboard-error" class="notice error" role="alert" hidden></p>
-      <section id="overview" aria-labelledby="overview-title">
+      <p id="dashboard-status" class="notice" role="status" hidden></p>
+      <section id="overview" class="view-page" aria-labelledby="overview-title">
         <div class="page-heading">
           <div><p class="host-line"><span class="host-symbol" aria-hidden="true">›_</span><span class="host-value"></span></p><h1 id="overview-title" tabindex="-1">Tổng quan máy chủ</h1></div>
           <div class="refresh"><button type="button" id="refresh" class="button secondary">Làm mới</button><span id="updated-at" class="muted"></span></div>
@@ -118,9 +119,64 @@
           </div>
           <div id="machine-facts" class="machine-facts" hidden><span id="os-fact"></span><span id="uptime-fact"></span></div>
         </div>
+        <div id="backup-alert-banner" class="alert-banner" role="status" hidden>
+          <div class="alert-banner-body">
+            <svg class="nav-icon alert-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 16H3L12 3Z"/><path d="M12 10v4"/><circle cx="12" cy="16.5" r=".7"/></svg>
+            <div class="alert-banner-copy">
+              <strong>Website chưa có lịch sao lưu tự động</strong>
+              <p id="backup-alert-text" class="alert-banner-text"></p>
+            </div>
+          </div>
+          <button type="button" id="overview-open-backups" class="button primary btn-sm">Tạo lịch sao lưu</button>
+        </div>
+        <div class="summary-grid" aria-label="Tóm tắt nhanh">
+          <button type="button" class="summary-card" data-goto="websites">
+            <span class="summary-card-head"><span>Website</span><svg class="summary-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 0 0 18M12 3a14.5 14.5 0 0 1 0 18"/></svg></span>
+            <strong id="sum-sites-value" class="summary-value">—</strong>
+            <span id="sum-sites-meta" class="summary-meta muted">Đang tải…</span>
+          </button>
+          <button type="button" class="summary-card" data-goto="databases">
+            <span class="summary-card-head"><span>Cơ sở dữ liệu</span><svg class="summary-icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg></span>
+            <strong id="sum-db-value" class="summary-value">—</strong>
+            <span id="sum-db-meta" class="summary-meta muted">Đang tải…</span>
+          </button>
+          <button type="button" class="summary-card" data-goto="docker">
+            <span class="summary-card-head"><span>Docker</span><svg class="summary-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 20 7.5M12 12v9M12 12 4 7.5"/></svg></span>
+            <strong id="sum-docker-value" class="summary-value">—</strong>
+            <span id="sum-docker-meta" class="summary-meta muted">Đang tải…</span>
+          </button>
+          <button type="button" class="summary-card" data-goto="security">
+            <span class="summary-card-head"><span>Bảo mật</span><svg class="summary-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5.25 3.4 9.74 8 11 4.6-1.26 8-5.75 8-11V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg></span>
+            <strong id="sum-sec-value" class="summary-value">—</strong>
+            <span id="sum-sec-meta" class="summary-meta muted">Đang tải…</span>
+          </button>
+        </div>
+        <div id="resource-charts" class="panel-card charts-card">
+          <div class="charts-head">
+            <h2>Biểu đồ tài nguyên</h2>
+            <span class="muted hint" id="charts-meta">Lấy mẫu trong RAM mỗi 30 giây · không cần DB ngoài</span>
+          </div>
+          <div class="charts-grid">
+            <div class="chart-panel chart-cpu">
+              <div class="chart-panel-head"><strong>CPU</strong><span id="chart-cpu-now" class="chart-now mono">—</span></div>
+              <svg id="chart-cpu-svg" class="spark-svg" viewBox="0 0 280 96" role="img" aria-label="Biểu đồ CPU theo thời gian"></svg>
+              <span id="chart-cpu-range" class="chart-foot mono muted">—</span>
+            </div>
+            <div class="chart-panel chart-ram">
+              <div class="chart-panel-head"><strong>RAM</strong><span id="chart-ram-now" class="chart-now mono">—</span></div>
+              <svg id="chart-ram-svg" class="spark-svg" viewBox="0 0 280 96" role="img" aria-label="Biểu đồ RAM theo thời gian"></svg>
+              <span id="chart-ram-range" class="chart-foot mono muted">—</span>
+            </div>
+            <div class="chart-panel chart-disk">
+              <div class="chart-panel-head"><strong>Ổ đĩa</strong><span id="chart-disk-now" class="chart-now mono">—</span></div>
+              <svg id="chart-disk-svg" class="spark-svg" viewBox="0 0 280 96" role="img" aria-label="Biểu đồ Ổ đĩa theo thời gian"></svg>
+              <span id="chart-disk-range" class="chart-foot mono muted">—</span>
+            </div>
+          </div>
+        </div>
       </section>
 
-      <section id="websites" aria-labelledby="websites-title">
+      <section id="websites" class="view-page module-section" aria-labelledby="websites-title" hidden>
         <div class="section-heading"><div><h2 id="websites-title">Website <span id="site-count" class="count"></span></h2><p class="muted">Trạng thái ghi nhận sau thao tác gần nhất.</p></div><div class="heading-actions"><button type="button" class="button secondary" id="open-backups">Sao lưu</button><button type="button" class="button secondary" id="open-import">Nhập từ panel cũ</button><button type="button" id="new-site" class="button primary"><span aria-hidden="true">＋</span> Tạo website</button></div></div>
         <div class="site-panel">
           <div id="site-search-wrap" class="search-wrap" hidden><label for="site-search">Tìm website</label><input id="site-search" type="search" placeholder="Tên website hoặc tên miền" autocomplete="off"></div>
@@ -130,9 +186,8 @@
           <p id="filter-result" class="sr-only" role="status"></p>
         </div>
       </section>
-      <p id="dashboard-status" class="notice" role="status" hidden></p>
 
-      <section id="files" class="module-section" aria-labelledby="files-title">
+      <section id="files" class="view-page module-section" aria-labelledby="files-title" hidden>
         <div class="section-heading">
           <div><h2 id="files-title">Quản lý Tệp</h2><p class="muted">Duyệt thư mục và chỉnh sửa cấu hình của từng website một cách an toàn.</p></div>
           <div class="heading-actions"><button type="button" class="button secondary" id="files-new-btn">Tệp mới</button><button type="button" class="button secondary" id="files-refresh-btn">Làm mới</button></div>
@@ -164,7 +219,7 @@
         </div>
       </section>
 
-      <section id="databases" class="module-section" aria-labelledby="databases-title">
+      <section id="databases" class="view-page module-section" aria-labelledby="databases-title" hidden>
         <div class="section-heading">
           <div><h2 id="databases-title">Cơ sở dữ liệu</h2><p class="muted">Quản lý MariaDB / MySQL, PostgreSQL và MongoDB trực tiếp trên VPS.</p></div>
           <div class="heading-actions"><button type="button" class="button secondary" id="db-refresh-btn">Làm mới</button><button type="button" class="button primary" id="db-create-open">＋ Tạo database</button></div>
@@ -186,7 +241,7 @@
         </div>
       </section>
 
-      <section id="cron" class="module-section" aria-labelledby="cron-title">
+      <section id="cron" class="view-page module-section" aria-labelledby="cron-title" hidden>
         <div class="section-heading">
           <div><h2 id="cron-title">Tác vụ định kỳ (Cron)</h2><p class="muted">Quản lý lịch chạy tự động trong <code>/etc/cron.d/rustpanel-local</code>.</p></div>
           <div class="heading-actions"><button type="button" class="button secondary" id="cron-refresh-btn">Làm mới</button><button type="button" class="button primary" id="cron-new-btn">＋ Thêm tác vụ</button></div>
@@ -227,7 +282,7 @@
         </div>
       </section>
 
-      <section id="docker" class="module-section" aria-labelledby="docker-title">
+      <section id="docker" class="view-page module-section" aria-labelledby="docker-title" hidden>
         <div class="section-heading">
           <div><h2 id="docker-title">Docker &amp; Containers</h2><p class="muted">Kiểm tra container, xem nhật ký và triển khai Compose stack an toàn.</p></div>
           <div class="heading-actions"><button type="button" class="button secondary" id="docker-refresh-btn">Làm mới</button><button type="button" class="button primary" id="docker-stack-open">＋ Triển khai Stack</button></div>
@@ -245,7 +300,7 @@
         </div>
       </section>
 
-      <section id="security" class="module-section" aria-labelledby="security-title">
+      <section id="security" class="view-page module-section" aria-labelledby="security-title" hidden>
         <div class="section-heading">
           <div><h2 id="security-title">Bảo mật &amp; Tường lửa</h2><p class="muted">Quản lý cổng mở, chặn IP, Fail2ban, WAF và AI phân tích tấn công.</p></div>
           <div class="heading-actions"><button type="button" class="button primary" id="sec-triage-btn">Phân tích tấn công &amp; Quét cổng</button><button type="button" class="button secondary" id="security-refresh-btn">Làm mới</button></div>
@@ -302,7 +357,7 @@
         </div>
       </section>
 
-      <section id="runtimes" class="module-section" aria-labelledby="runtimes-title">
+      <section id="runtimes" class="view-page module-section" aria-labelledby="runtimes-title" hidden>
         <div class="section-heading">
           <div><h2 id="runtimes-title">Runtime &amp; Dịch vụ</h2><p class="muted">Trạng thái các môi trường chạy đang cài trên VPS và cài đặt nhanh runtime mới.</p></div>
           <div class="heading-actions"><button type="button" class="button secondary" id="runtimes-refresh-btn">Làm mới</button></div>
@@ -313,7 +368,7 @@
         </div>
       </section>
 
-      <section id="ai-center" class="module-section" aria-labelledby="ai-title">
+      <section id="ai-center" class="view-page module-section" aria-labelledby="ai-title" hidden>
         <div class="section-heading">
           <div><h2 id="ai-title">Trợ lý AI &amp; MCP</h2><p class="muted">Kết nối Claude, GPT, Gemini (BYOK, 0 MB RAM khi rảnh) và cấp MCP cho Claude Code / LightCode / Cursor.</p></div>
           <span id="ai-usage-badge" class="status-chip">0 lượt · 0 tokens</span>

@@ -904,5 +904,25 @@ async fn local_modules_enforce_auth_validation_and_dispatch_over_root_socket() {
     .await;
     assert!(mem_after_del.as_array().unwrap().is_empty());
 
+    let overview = body_json(
+        request(
+            &app,
+            Method::GET,
+            "/panel/api/overview",
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await,
+    )
+    .await;
+    let history = overview["telemetry_history"]
+        .as_array()
+        .expect("telemetry_history should be an array");
+    assert!(!history.is_empty(), "telemetry_history should contain at least 1 sample");
+    assert!(history[0]["timestamp"].is_string());
+    assert!(history[0]["cpu_usage_percent"].is_number());
+    assert!(history[0]["ram_percent"].is_number());
+    assert!(history[0]["disk_percent"].is_number());
+
     helper.abort();
 }

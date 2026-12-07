@@ -99,6 +99,15 @@
       if (session !== active) return;
       renderEngines(data.engines);
       renderDatabases(data.databases);
+      const engines = data.engines || [];
+      const runningEngines = engines.filter((e) => e.running).length;
+      document.dispatchEvent(new CustomEvent("rustpanel-module-summary", {
+        detail: {
+          module: "db",
+          value: String((data.databases || []).length),
+          meta: runningEngines + "/" + engines.length + " engine đang chạy",
+        },
+      }));
       msg();
     } catch (e) {
       if (session === active) msg(e.message, true);
