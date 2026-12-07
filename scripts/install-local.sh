@@ -2,7 +2,7 @@
 # Install the standalone IP dashboard, or upgrade an existing local installation.
 set -euo pipefail
 umask 077
-release=v0.4.0
+release=v1.0.0
 base=$(cd -- "$(dirname -- "$0")" && pwd -P)
 ip= user=admin cert= key= bin_dir= password_stdin=0 with_backups=0
 usage() {
@@ -79,6 +79,7 @@ stage=$(mktemp /usr/local/lib/rustpanel/.local-bin.XXXXXXXX)
 install -m 0755 "$tmp/rustpanel-local" "$stage"
 mv -f "$stage" /usr/local/lib/rustpanel/rustpanel-local
 install -m 0755 "$base/local/rustpanel-password" /usr/local/sbin/rustpanel-password
+install -m 0755 "$base/local/rustpanel-mcp" /usr/local/sbin/rustpanel-mcp
 account=/etc/rustpanel/account.d/account.json
 legacy=/etc/rustpanel/account.json
 if [[ -L $account || ( -e $account && ! -f $account ) ]]; then

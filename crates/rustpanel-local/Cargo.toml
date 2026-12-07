@@ -14,6 +14,7 @@ hex.workspace = true
 libc = "0.2"
 mpn-agent = { path = "../mpn-agent" }
 mpn-protocol.workspace = true
+reqwest.workspace = true
 ring = "0.17"
 serde.workspace = true
 serde_json.workspace = true

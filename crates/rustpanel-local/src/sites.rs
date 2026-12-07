@@ -77,6 +77,32 @@ impl SiteManager {
         self.store.directory()
     }
 
+    pub(crate) fn read_sites_readonly(
+        dir: &std::path::Path,
+    ) -> Result<Vec<(Uuid, SiteSummary, SiteConfig)>, SiteError> {
+        let state = Store::read_readonly(dir)?;
+        Ok(state
+            .sites
+            .values()
+            .map(|entry| {
+                (
+                    entry.owner_id,
+                    entry.summary(entry.last()),
+                    entry.config.clone(),
+                )
+            })
+            .collect())
+    }
+
+    pub(crate) fn push_ai_event(&self, message: String) {
+        let _ = self.store.update(|state| {
+            let changed = state
+                .inbox
+                .push(crate::settings::Category::Server, None, message);
+            Ok(((), changed))
+        });
+    }
+
     pub(crate) fn site_config(&self, name: &str) -> Result<(Uuid, SiteConfig), SiteError> {
         self.store.read(|registry| {
             let entry = registry.sites.get(name).ok_or_else(SiteError::missing)?;

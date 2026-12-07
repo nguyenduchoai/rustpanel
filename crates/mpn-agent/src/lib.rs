@@ -14,6 +14,7 @@ pub mod root_helper;
 pub mod runtime;
 pub mod runtime_installer;
 pub mod security;
+pub mod security_triage;
 mod backups;
 mod site_binding;
 pub mod site_files;

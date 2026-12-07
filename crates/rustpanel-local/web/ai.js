@@ -1,0 +1,447 @@
+"use strict";
+(() => {
+  const drawer = byId("ai-drawer");
+  const openBtn = byId("open-ai-drawer");
+  const closeBtn = byId("close-ai-drawer");
+  const messagesEl = byId("ai-chat-messages");
+  const chatForm = byId("ai-chat-form");
+  const chatInput = byId("ai-chat-input");
+  const chatNotice = (text = "", bad = false) => notice("ai-drawer-notice", text, bad);
+
+  const providersBody = byId("ai-providers-body");
+  const providerForm = byId("ai-provider-form");
+  const fastSelect = byId("ai-fast-select");
+  const deepSelect = byId("ai-deep-select");
+  const memoryList = byId("ai-memory-list");
+  const mcpCmdEl = byId("ai-mcp-commands");
+
+  let aiConfig = null;
+  let chatHistory = [];
+  let initialLoaded = false;
+  let busy = false;
+
+  const cfgNotice = (text = "", bad = false) => notice("ai-config-notice", text, bad);
+
+  const presets = {
+    anthropic: { id: "claude-sonnet", name: "Claude Sonnet", model: "claude-sonnet-4-5", base_url: "" },
+    openai: { id: "gpt-main", name: "OpenAI GPT", model: "gpt-4o", base_url: "" },
+    gemini: { id: "gemini-flash", name: "Gemini Flash", model: "gemini-2.5-flash", base_url: "" },
+  };
+
+  function openDrawer() {
+    if (!session) return;
+    drawer.hidden = false;
+    drawer.classList.add("open");
+    byId("ai-context-pill").textContent = "Đang xem: " + (location.hash.replace("#", "") || "overview");
+    chatInput.focus();
+  }
+
+  function closeDrawer() {
+    drawer.classList.remove("open");
+    drawer.hidden = true;
+  }
+
+  function appendChatBubble(role, data) {
+    const wrap = document.createElement("div");
+    wrap.className = "ai-bubble ai-bubble-" + role;
+
+    if (role === "assistant" && Array.isArray(data.tools_used) && data.tools_used.length) {
+      const chips = document.createElement("div");
+      chips.className = "ai-tool-chips";
+      for (const tool of data.tools_used) {
+        const chip = document.createElement("span");
+        chip.className = "ai-tool-chip";
+        chip.textContent = "✓ " + tool;
+        chips.append(chip);
+      }
+      wrap.append(chips);
+    }
+
+    const body = document.createElement("div");
+    body.className = "ai-bubble-text";
+    body.textContent = typeof data === "string" ? data : (data.reply || "");
+    wrap.append(body);
+
+    if (role === "assistant" && (data.provider_name || data.severity)) {
+      const meta = document.createElement("div");
+      meta.className = "ai-bubble-meta";
+      const parts = [];
+      if (data.severity) parts.push("Mức độ: " + data.severity.toUpperCase());
+      if (data.provider_name) parts.push(data.provider_name + " (" + data.model + ")");
+      if (data.failover_used) parts.push("Auto-Failover");
+      if (Number.isFinite(data.latency_ms)) parts.push(data.latency_ms + " ms");
+      meta.textContent = parts.join(" · ");
+      wrap.append(meta);
+    }
+
+    if (role === "assistant" && Array.isArray(data.proposed_actions) && data.proposed_actions.length) {
+      const bar = document.createElement("div");
+      bar.className = "ai-actions-row";
+      for (const act of data.proposed_actions) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = act.action === "firewall_block_ip" ? "button danger btn-sm" : "button secondary btn-sm";
+        btn.textContent = "Duyệt: " + describeAction(act);
+        btn.title = act.reason || "";
+        btn.addEventListener("click", () => runApprovedAction(act, btn));
+        bar.append(btn);
+      }
+      wrap.append(bar);
+    }
+
+    messagesEl.append(wrap);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function describeAction(act) {
+    switch (act.action) {
+      case "firewall_block_ip": return "Chặn IP " + act.ip;
+      case "firewall_unblock_ip": return "Bỏ chặn " + act.ip;
+      case "fail2ban_unban": return "Mở khoá " + act.ip;
+      case "malware_scan_start": return "Quét mã độc (" + act.scope + ")";
+      case "restart_site": return "Restart " + act.site;
+      case "start_site": return "Bật " + act.site;
+      case "stop_site": return "Dừng " + act.site;
+      case "save_incident_note": return "Lưu runbook: " + act.title;
+      default: return act.action;
+    }
+  }
+
+  async function runApprovedAction(act, btn) {
+    if (!session || btn.disabled) return;
+    btn.disabled = true;
+    chatNotice("Đang gửi lệnh đã duyệt tới mpn-root…");
+    try {
+      const res = await request("ai/execute", { active: session, body: act });
+      btn.textContent = "✓ Đã thực thi: " + describeAction(act);
+      chatNotice(res.message || "Thao tác hoàn tất.");
+      if (act.action === "save_incident_note") await refreshMemory();
+    } catch (e) {
+      btn.disabled = false;
+      chatNotice(e.message, true);
+    }
+  }
+
+  async function sendChat(text, deep = false) {
+    if (!session || busy) return;
+    const msg = text.trim();
+    if (!msg) return;
+    const active = session;
+    busy = true;
+    byId("ai-chat-submit").disabled = true;
+    chatNotice("Đang đọc ngữ cảnh VPS và hỏi AI…");
+    appendChatBubble("user", msg);
+    chatInput.value = "";
+    try {
+      const page = location.hash.replace("#", "") || "overview";
+      const res = await request("ai/chat", {
+        active,
+        body: { message: msg, history: chatHistory.slice(-8), page, deep },
+      });
+      if (session !== active) return;
+      chatNotice();
+      appendChatBubble("assistant", res);
+      chatHistory.push({ role: "user", content: msg }, { role: "assistant", content: res.reply || "" });
+      await refreshAiConfig();
+    } catch (e) {
+      if (session === active) chatNotice(e.message, true);
+    } finally {
+      busy = false;
+      byId("ai-chat-submit").disabled = false;
+    }
+  }
+
+  function renderProviders() {
+    const list = aiConfig?.providers || [];
+    providersBody.replaceChildren();
+    fastSelect.replaceChildren(new Option("Tự động theo ưu tiên", ""));
+    deepSelect.replaceChildren(new Option("Tự động theo ưu tiên", ""));
+
+    for (const p of list) {
+      fastSelect.append(new Option(p.name + " (" + p.model + ")", p.id));
+      deepSelect.append(new Option(p.name + " (" + p.model + ")", p.id));
+
+      const tr = document.createElement("tr");
+      const tdName = document.createElement("td");
+      tdName.textContent = p.name + " ";
+      const idSpan = document.createElement("span");
+      idSpan.className = "muted mono";
+      idSpan.textContent = "(" + p.kind + " · #" + p.priority + ")";
+      tdName.append(idSpan);
+
+      const tdModel = document.createElement("td");
+      tdModel.className = "mono";
+      tdModel.textContent = p.model + (p.base_url ? " @ " + p.base_url : "");
+
+      const tdKey = document.createElement("td");
+      tdKey.className = "mono";
+      tdKey.textContent = p.has_api_key ? p.api_key_hint : "Chưa có key";
+
+      const tdState = document.createElement("td");
+      const badge = document.createElement("span");
+      badge.className = "state";
+      badge.dataset.tone = p.enabled ? "good" : "neutral";
+      badge.textContent = p.enabled ? "Đang bật" : "Tắt";
+      tdState.append(badge);
+
+      const tdAct = document.createElement("td");
+      tdAct.className = "heading-actions";
+      const testBtn = document.createElement("button");
+      testBtn.type = "button";
+      testBtn.className = "button secondary btn-sm";
+      testBtn.textContent = "Thử";
+      testBtn.addEventListener("click", () => testSavedProvider(p, testBtn));
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "button danger btn-sm";
+      delBtn.textContent = "Xoá";
+      delBtn.addEventListener("click", () => removeProvider(p.id));
+      tdAct.append(testBtn, delBtn);
+
+      tr.append(tdName, tdModel, tdKey, tdState, tdAct);
+      providersBody.append(tr);
+    }
+    fastSelect.value = aiConfig?.fast_provider_id || "";
+    deepSelect.value = aiConfig?.deep_provider_id || "";
+    byId("ai-providers-empty").hidden = list.length > 0;
+  }
+
+  function renderConfig() {
+    if (!aiConfig) return;
+    byId("ai-enabled").checked = Boolean(aiConfig.enabled);
+    byId("ai-mode").value = aiConfig.mode || "guarded";
+    byId("ai-allow-logs").checked = Boolean(aiConfig.allow_log_reading);
+    byId("ai-telegram-chat").value = aiConfig.telegram_chat_id || "";
+    byId("ai-webhook-url").value = aiConfig.alert_webhook_url || "";
+    byId("ai-telegram-token").placeholder = aiConfig.has_telegram_token ? "Đã lưu token (bỏ trống để giữ nguyên)" : "123456:ABC-DEF...";
+    const u = aiConfig.usage || {};
+    byId("ai-usage-badge").textContent =
+      "Tháng " + (u.month || "hiện tại") + ": " + (u.requests || 0) + " lượt · " +
+      ((u.input_tokens || 0) + (u.output_tokens || 0)) + " tokens";
+    renderProviders();
+  }
+
+  async function refreshAiConfig() {
+    if (!session) return;
+    const active = session;
+    try {
+      aiConfig = await request("ai/config", { active });
+      if (session !== active) return;
+      renderConfig();
+    } catch (e) {
+      if (session === active) cfgNotice(e.message, true);
+    }
+  }
+
+  async function saveFullConfig(nextProviders, messageText) {
+    if (!session) return;
+    const active = session;
+    const body = {
+      enabled: byId("ai-enabled").checked,
+      mode: byId("ai-mode").value,
+      allow_log_reading: byId("ai-allow-logs").checked,
+      fast_provider_id: fastSelect.value || null,
+      deep_provider_id: deepSelect.value || null,
+      providers: nextProviders,
+      alert_webhook_url: byId("ai-webhook-url").value.trim() || null,
+      telegram_bot_token: byId("ai-telegram-token").value.trim() || null,
+      clear_telegram_token: false,
+      telegram_chat_id: byId("ai-telegram-chat").value.trim(),
+    };
+    cfgNotice("Đang lưu cấu hình AI…");
+    try {
+      aiConfig = await request("ai/config", { active, body });
+      if (session !== active) return;
+      byId("ai-telegram-token").value = "";
+      renderConfig();
+      cfgNotice(messageText || "Đã lưu cấu hình AI & cảnh báo.");
+    } catch (e) {
+      if (session === active) cfgNotice(e.message, true);
+    }
+  }
+
+  function currentProvidersForUpdate(overrideProvider = null, removeId = null) {
+    const out = [];
+    for (const p of aiConfig?.providers || []) {
+      if (p.id === removeId) continue;
+      if (overrideProvider && p.id === overrideProvider.id) continue;
+      out.push({
+        id: p.id,
+        name: p.name,
+        kind: p.kind,
+        model: p.model,
+        base_url: p.base_url || null,
+        api_key: null,
+        clear_api_key: false,
+        enabled: p.enabled,
+        priority: p.priority,
+      });
+    }
+    if (overrideProvider) out.push(overrideProvider);
+    return out;
+  }
+
+  async function testSavedProvider(p, btn) {
+    if (!session || btn.disabled) return;
+    btn.disabled = true;
+    cfgNotice("Đang kiểm tra kết nối tới " + p.name + " (" + p.model + ")…");
+    try {
+      const res = await request("ai/test", {
+        active: session,
+        body: {
+          provider: {
+            id: p.id,
+            name: p.name,
+            kind: p.kind,
+            model: p.model,
+            base_url: p.base_url || null,
+            api_key: null,
+            clear_api_key: false,
+            enabled: true,
+            priority: p.priority,
+          },
+        },
+      });
+      cfgNotice("✓ Kết nối thành công " + p.name + " (" + res.latency_ms + " ms): " + res.reply);
+    } catch (e) {
+      cfgNotice(e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function removeProvider(id) {
+    const next = currentProvidersForUpdate(null, id);
+    await saveFullConfig(next, "Đã xoá AI provider " + id + ".");
+  }
+
+  async function refreshMemory() {
+    if (!session) return;
+    const active = session;
+    try {
+      const notes = await request("ai/memory", { active });
+      if (session !== active) return;
+      memoryList.replaceChildren();
+      for (const n of notes || []) {
+        const li = document.createElement("li");
+        const head = document.createElement("strong");
+        head.textContent = "[" + String(n.severity || "info").toUpperCase() + "] " + n.title;
+        const p = document.createElement("p");
+        p.textContent = n.summary;
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "button secondary btn-sm";
+        del.textContent = "Xoá ghi nhớ";
+        del.addEventListener("click", async () => {
+          await request("ai/memory/" + encodeURIComponent(n.id) + "/delete", { active: session, body: {} });
+          await refreshMemory();
+        });
+        li.append(head, p, del);
+        memoryList.append(li);
+      }
+      byId("ai-memory-empty").hidden = (notes || []).length > 0;
+    } catch (e) {
+      if (session === active) cfgNotice(e.message, true);
+    }
+  }
+
+  function renderMcpSnippet() {
+    const host = location.hostname || "IP-VPS";
+    mcpCmdEl.textContent =
+      "# Claude Code (SSH MCP)\n" +
+      "claude mcp add rustpanel -- ssh root@" + host + " rustpanel-mcp\n\n" +
+      "# Codex / LightCode / Cursor (command stdio)\n" +
+      "ssh root@" + host + " rustpanel-mcp";
+  }
+
+  openBtn?.addEventListener("click", openDrawer);
+  closeBtn?.addEventListener("click", closeDrawer);
+  chatForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    sendChat(chatInput.value);
+  });
+  byId("ai-quick-prompts")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-prompt]");
+    if (btn) sendChat(btn.dataset.prompt, btn.dataset.deep === "1");
+  });
+
+  byId("ai-settings-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveFullConfig(currentProvidersForUpdate(), "Đã lưu cấu hình Trợ lý AI.");
+  });
+
+  byId("ai-provider-kind")?.addEventListener("change", () => {
+    const p = presets[byId("ai-provider-kind").value];
+    if (!p) return;
+    byId("ai-provider-id").value = p.id;
+    byId("ai-provider-name").value = p.name;
+    byId("ai-provider-model").value = p.model;
+    byId("ai-provider-base").value = p.base_url;
+  });
+
+  providerForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const provider = {
+      id: byId("ai-provider-id").value.trim().toLowerCase(),
+      name: byId("ai-provider-name").value.trim(),
+      kind: byId("ai-provider-kind").value,
+      model: byId("ai-provider-model").value.trim(),
+      base_url: byId("ai-provider-base").value.trim() || null,
+      api_key: byId("ai-provider-key").value.trim() || null,
+      clear_api_key: false,
+      enabled: true,
+      priority: Number(byId("ai-provider-priority").value || 10),
+    };
+    const next = currentProvidersForUpdate(provider);
+    byId("ai-enabled").checked = true;
+    await saveFullConfig(next, "Đã lưu provider " + provider.name + ".");
+    byId("ai-provider-key").value = "";
+  });
+
+  byId("ai-memory-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!session) return;
+    try {
+      await request("ai/memory", {
+        active: session,
+        body: {
+          title: byId("ai-mem-title").value.trim(),
+          summary: byId("ai-mem-summary").value.trim(),
+          severity: byId("ai-mem-sev").value,
+        },
+      });
+      byId("ai-memory-form").reset();
+      await refreshMemory();
+    } catch (err) {
+      cfgNotice(err.message, true);
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (drawer.hidden) openDrawer();
+      else closeDrawer();
+    } else if (e.key === "Escape" && !drawer.hidden) {
+      closeDrawer();
+    }
+  });
+
+  document.addEventListener("rustpanel-overview-loaded", () => {
+    renderMcpSnippet();
+    if (!initialLoaded) {
+      initialLoaded = true;
+      refreshAiConfig();
+      refreshMemory();
+    }
+  });
+
+  document.addEventListener("rustpanel-session-changed", () => {
+    initialLoaded = false;
+    chatHistory = [];
+    messagesEl.replaceChildren();
+    closeDrawer();
+    cfgNotice();
+  });
+})();

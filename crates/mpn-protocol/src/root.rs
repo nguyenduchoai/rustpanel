@@ -118,6 +118,7 @@ pub enum RootRequest {
         op: crate::cron::CronOp,
     },
     ListRuntimes,
+    SecurityTriage,
     Security {
         op: SecurityOp,
     },

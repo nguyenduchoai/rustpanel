@@ -1,3 +1,4 @@
+mod ai;
 mod auth;
 mod backups;
 mod cookies;
@@ -10,6 +11,7 @@ mod files;
 mod http_error;
 mod import_source;
 mod listener;
+mod mcp;
 mod migrations;
 mod origin;
 mod root_rpc;
@@ -35,6 +37,8 @@ use std::{env, io, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
 const HELP: &str = "rustpanel-local [serve]\n\
     Serve /panel/ to Nginx on /run/rustpanel-local/panel.sock. Set RUSTPANEL_ORIGIN to the public HTTPS origin.\n\
+rustpanel-local mcp\n\
+    Run the MCP JSON-RPC 2.0 server over stdio for Claude Code, LightCode, Cursor, and Codex.\n\
 rustpanel-local set-password USER\n\
     Read one password from stdin. Update /etc/rustpanel/account.d/account.json or RUSTPANEL_ACCOUNT_FILE.";
 
@@ -91,6 +95,7 @@ async fn main() -> ExitCode {
     let result = match args.as_slice() {
         [] => serve().await,
         [cmd] if cmd == "serve" => serve().await,
+        [cmd] if cmd == "mcp" => mcp::serve_stdio().await,
         [cmd] if cmd == "--backup-format-version" => {
             println!("{}", mpn_protocol::backup::BACKUP_FORMAT_VERSION);
             Ok(())

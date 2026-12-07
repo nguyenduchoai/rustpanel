@@ -383,6 +383,15 @@ pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
                 data: serde_json::to_value(items).ok(),
             }
         }
+        RootRequest::SecurityTriage => {
+            let data = crate::security_triage::collect_security_triage(is_real_system_execution());
+            RootResponse {
+                ok: true,
+                message: "triage".into(),
+                logs: vec![],
+                data: Some(data),
+            }
+        }
         RootRequest::Security { op } => {
             let mutating = !matches!(op, mpn_protocol::SecurityOp::Overview);
             if mutating && !is_real_system_execution() {

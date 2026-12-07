@@ -20,6 +20,8 @@ async fn local_modules_enforce_auth_validation_and_dispatch_over_root_socket() {
         "/panel/api/docker",
         "/panel/api/security",
         "/panel/api/runtimes",
+        "/panel/api/ai/config",
+        "/panel/api/ai/memory",
         "/panel/api/sites/demo/files",
     ] {
         assert_eq!(
@@ -37,6 +39,7 @@ async fn local_modules_enforce_auth_validation_and_dispatch_over_root_socket() {
         "/panel/assets/docker.js",
         "/panel/assets/security.js",
         "/panel/assets/runtimes.js",
+        "/panel/assets/ai.js",
     ] {
         let resp = request(&app, Method::GET, asset, &[], None).await;
         assert_eq!(resp.status(), StatusCode::OK, "asset {asset}");
@@ -355,6 +358,20 @@ async fn local_modules_enforce_auth_validation_and_dispatch_over_root_socket() {
                         data: Some(json!({"message": format!("Deployed {stack_name}")})),
                     },
                     DockerOp::Inspect { .. } => RootResponse::ok("ok"),
+                },
+                RootRequest::SecurityTriage => RootResponse {
+                    ok: true,
+                    message: "triage".into(),
+                    logs: vec![],
+                    data: Some(json!({
+                        "risk_score": 30,
+                        "alerts": ["MariaDB/MySQL đang mở lắng nghe công khai (0.0.0.0:3306)"],
+                        "listening_ports": [{"proto": "tcp", "address": "0.0.0.0", "port": 3306, "process": "mariadbd", "exposed_public": true, "warning": "MariaDB/MySQL đang mở lắng nghe công khai (0.0.0.0:3306)"}],
+                        "traffic": {"sampled_requests": 100, "status_4xx": 40, "status_5xx": 2, "top_ips": [{"ip": "203.0.113.55", "requests": 50, "errors_4xx": 35, "errors_5xx": 0}], "top_error_paths": [], "attack_probes": {}},
+                        "waf_hits": {"total_hits": 0, "top_rule_ids": []},
+                        "top_processes": [],
+                        "security": {"posture": {"firewall_backend": "ufw", "firewall_active": true}}
+                    })),
                 },
                 RootRequest::Security { op } => match op {
                     SecurityOp::Overview => RootResponse {
@@ -758,6 +775,134 @@ async fn local_modules_enforce_auth_validation_and_dispatch_over_root_socket() {
     let ov_after_delete =
         body_json(request(&app, Method::GET, "/panel/api/overview", &auth_get, None).await).await;
     assert!(ov_after_delete["sites"].as_array().unwrap().is_empty());
+
+    // AI Config (BYOK masking), Security Triage, Guarded Execute, and Incident Memory
+    let ai_cfg_save = body_json(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/ai/config",
+            &auth_post,
+            Some(json!({
+                "enabled": true,
+                "mode": "guarded",
+                "allow_log_reading": true,
+                "fast_provider_id": "gemini-flash",
+                "deep_provider_id": "claude-sonnet",
+                "providers": [
+                    {
+                        "id": "claude-sonnet",
+                        "name": "Claude Sonnet",
+                        "kind": "anthropic",
+                        "model": "claude-sonnet-4-5",
+                        "api_key": "sk-ant-test-secret-key-8899",
+                        "priority": 1
+                    },
+                    {
+                        "id": "gemini-flash",
+                        "name": "Gemini Flash",
+                        "kind": "gemini",
+                        "model": "gemini-2.5-flash",
+                        "api_key": "AIzaSyTestSecretKey1234",
+                        "priority": 2
+                    }
+                ],
+                "telegram_chat_id": ""
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(ai_cfg_save["enabled"], true);
+    assert_eq!(ai_cfg_save["providers"][0]["has_api_key"], true);
+    let ai_cfg_get =
+        body_json(request(&app, Method::GET, "/panel/api/ai/config", &auth_get, None).await).await;
+    let serialized = serde_json::to_string(&ai_cfg_get).unwrap();
+    assert!(!serialized.contains("sk-ant-test-secret-key-8899"));
+    assert!(!serialized.contains("AIzaSyTestSecretKey1234"));
+
+    // Disable AI external calls for deterministic offline triage assertion
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/ai/config",
+            &auth_post,
+            Some(json!({
+                "enabled": false,
+                "mode": "guarded",
+                "allow_log_reading": true,
+                "providers": [],
+                "telegram_chat_id": ""
+            })),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let triage_resp = body_json(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/ai/triage",
+            &auth_post,
+            Some(json!({"auto_mitigate": false})),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(triage_resp["triage"]["risk_score"], 30);
+    assert!(!triage_resp["proposed_actions"].as_array().unwrap().is_empty());
+
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/ai/execute",
+            &auth_post,
+            Some(json!({"action": "firewall_block_ip", "ip": "127.0.0.1", "reason": "bad"})),
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/ai/execute",
+            &auth_post,
+            Some(json!({"action": "firewall_block_ip", "ip": "203.0.113.55", "reason": "Flood 4xx"})),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+
+    let mem_add = body_json(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/ai/memory",
+            &auth_post,
+            Some(json!({"title": "Flood 203.0.113.55", "summary": "Blocked via UFW", "severity": "high"})),
+        )
+        .await,
+    )
+    .await;
+    let mem_id = mem_add[0]["id"].as_str().unwrap().to_string();
+    let mem_after_del = body_json(
+        request(
+            &app,
+            Method::POST,
+            &format!("/panel/api/ai/memory/{mem_id}/delete"),
+            &auth_post,
+            Some(json!({})),
+        )
+        .await,
+    )
+    .await;
+    assert!(mem_after_del.as_array().unwrap().is_empty());
 
     helper.abort();
 }

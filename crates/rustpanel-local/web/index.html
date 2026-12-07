@@ -19,6 +19,7 @@
   <script src="/panel/assets/docker.js" defer></script>
   <script src="/panel/assets/security.js" defer></script>
   <script src="/panel/assets/runtimes.js" defer></script>
+  <script src="/panel/assets/ai.js" defer></script>
 </head>
 <body>
   <noscript>Hãy bật JavaScript để đăng nhập và quản trị VPS bằng RustPanel.</noscript>
@@ -56,13 +57,49 @@
     </div>
   </main>
 
-  <div id="dashboard" hidden>
+  <div id="dashboard" class="app-shell" hidden>
     <a class="skip" href="#overview">Đến nội dung chính</a>
+    <aside id="app-sidebar" class="sidebar" aria-label="Điều hướng chính">
+      <div class="sidebar-head">
+        <a href="#overview" class="wordmark"><span class="brand-mark" aria-hidden="true"></span><span>RustPanel</span></a>
+        <span class="version-pill">v1.0.0</span>
+      </div>
+      <nav id="sidebar-nav" class="sidebar-nav" aria-label="Điều hướng bảng quản trị">
+        <div class="nav-group">
+          <span class="nav-label">Hệ thống</span>
+          <a href="#overview" data-nav="overview">Tổng quan</a>
+          <a href="#websites" data-nav="websites">Website</a>
+          <a href="#files" data-nav="files">Quản lý Tệp</a>
+        </div>
+        <div class="nav-group">
+          <span class="nav-label">Hạ tầng</span>
+          <a href="#databases" data-nav="databases">Cơ sở dữ liệu</a>
+          <a href="#runtimes" data-nav="runtimes">Runtime &amp; Dịch vụ</a>
+          <a href="#docker" data-nav="docker">Docker</a>
+          <a href="#cron" data-nav="cron">Tác vụ Cron</a>
+        </div>
+        <div class="nav-group">
+          <span class="nav-label">Bảo mật &amp; AI</span>
+          <a href="#security" data-nav="security">Bảo mật &amp; Tường lửa</a>
+          <a href="#ai-center" data-nav="ai-center">Trợ lý AI &amp; MCP</a>
+        </div>
+      </nav>
+      <div class="sidebar-foot">
+        <button type="button" id="sidebar-toggle" class="sidebar-collapse-btn">Thu gọn thanh bên</button>
+      </div>
+    </aside>
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+    <div class="app-main">
     <header class="topbar">
       <div class="topbar-inner">
-        <a href="#overview" class="wordmark"><span class="brand-mark" aria-hidden="true"></span>RustPanel</a>
-        <nav aria-label="Điều hướng bảng quản trị"><a href="#overview">Tổng quan</a><a href="#websites">Website</a><a href="#files">Tệp</a><a href="#databases">Database</a><a href="#cron">Cron</a><a href="#docker">Docker</a><a href="#security">Bảo mật</a><a href="#runtimes">Runtime</a></nav>
-        <div class="account"><span id="account-name"></span><button type="button" id="open-settings">Cài đặt<span id="settings-unread"></span></button><button type="button" id="logout">Đăng xuất</button></div>
+        <button type="button" id="sidebar-mobile-btn" class="topbar-menu-btn" aria-label="Mở menu">☰ Menu</button>
+        <div class="topbar-host"><span class="host-symbol" aria-hidden="true">›_</span><span class="host-value"></span></div>
+        <div class="account">
+          <button type="button" id="open-ai-drawer" class="ai-launch-btn">Trợ lý AI <kbd>⌘K</kbd></button>
+          <span id="account-name"></span>
+          <button type="button" id="open-settings">Cài đặt<span id="settings-unread"></span></button>
+          <button type="button" id="logout">Đăng xuất</button>
+        </div>
       </div>
     </header>
     <main class="content">
@@ -210,12 +247,31 @@
 
       <section id="security" class="module-section" aria-labelledby="security-title">
         <div class="section-heading">
-          <div><h2 id="security-title">Bảo mật &amp; Tường lửa</h2><p class="muted">Quản lý cổng mở, chặn IP, Fail2ban và quét mã độc trên VPS.</p></div>
-          <div class="heading-actions"><button type="button" class="button secondary" id="security-refresh-btn">Làm mới</button></div>
+          <div><h2 id="security-title">Bảo mật &amp; Tường lửa</h2><p class="muted">Quản lý cổng mở, chặn IP, Fail2ban, WAF và AI phân tích tấn công.</p></div>
+          <div class="heading-actions"><button type="button" class="button primary" id="sec-triage-btn">Phân tích tấn công &amp; Quét cổng</button><button type="button" class="button secondary" id="security-refresh-btn">Làm mới</button></div>
         </div>
         <div class="panel-card">
           <div id="security-posture" class="badge-grid"></div>
           <p id="security-notice" class="notice" role="status" hidden></p>
+          <div id="sec-triage-box" class="triage-panel" hidden>
+            <div class="triage-head">
+              <strong>Báo cáo an ninh tức thời</strong>
+              <span id="sec-risk-badge" class="state" data-tone="neutral">Điểm rủi ro: 0/100</span>
+            </div>
+            <ul id="sec-triage-alerts" class="triage-alerts"></ul>
+            <p id="sec-traffic-summary" class="hint"></p>
+            <div id="sec-triage-ai" class="ai-triage-box" hidden>
+              <strong>Phân tích từ AI</strong>
+              <p id="sec-triage-ai-text"></p>
+            </div>
+            <div id="sec-triage-actions" class="heading-actions"></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Cổng</th><th>Địa chỉ lắng nghe</th><th>Tiến trình</th><th>Trạng thái</th></tr></thead>
+                <tbody id="sec-ports-body"></tbody>
+              </table>
+            </div>
+          </div>
           <div class="security-grid">
             <form id="sec-port-form" class="field-group form-stack">
               <h3>Cổng tường lửa</h3>
@@ -256,8 +312,104 @@
           <div id="runtimes-grid" class="runtimes-grid"></div>
         </div>
       </section>
+
+      <section id="ai-center" class="module-section" aria-labelledby="ai-title">
+        <div class="section-heading">
+          <div><h2 id="ai-title">Trợ lý AI &amp; MCP</h2><p class="muted">Kết nối Claude, GPT, Gemini (BYOK, 0 MB RAM khi rảnh) và cấp MCP cho Claude Code / LightCode / Cursor.</p></div>
+          <span id="ai-usage-badge" class="status-chip">0 lượt · 0 tokens</span>
+        </div>
+        <div class="panel-card">
+          <p id="ai-config-notice" class="notice" role="status" hidden></p>
+          <form id="ai-settings-form" class="field-group form-stack">
+            <div class="form-grid">
+              <label class="check"><input id="ai-enabled" type="checkbox">Bật Trợ lý AI trong bảng quản trị</label>
+              <label class="check"><input id="ai-allow-logs" type="checkbox" checked>Cho phép AI đọc log website (tự động che mật khẩu / token)</label>
+            </div>
+            <div class="form-grid">
+              <label>Chế độ hành động<select id="ai-mode"><option value="plan">Plan (Chỉ đọc &amp; tư vấn)</option><option value="guarded">Guarded (Đề xuất nút bấm, Admin duyệt mới chạy)</option><option value="auto">Auto (Tự chặn IP tấn công khi gọi Triage tự động)</option></select></label>
+              <label>Provider tác vụ nhanh (Fast)<select id="ai-fast-select"></select></label>
+            </div>
+            <div class="form-grid">
+              <label>Provider phân tích sâu (Deep / Security)<select id="ai-deep-select"></select></label>
+              <label>Telegram Chat ID (tuỳ chọn)<input id="ai-telegram-chat" type="text" placeholder="-100123456789" autocomplete="off" spellcheck="false"></label>
+            </div>
+            <div class="form-grid">
+              <label>Telegram Bot Token (tuỳ chọn)<input id="ai-telegram-token" type="password" placeholder="123456:ABC-DEF..." autocomplete="off"></label>
+              <label>Webhook HTTPS cảnh báo (tuỳ chọn)<input id="ai-webhook-url" type="url" placeholder="https://hooks.example.com/rustpanel" autocomplete="off" spellcheck="false"></label>
+            </div>
+            <div><button type="submit" class="button primary">Lưu cấu hình AI &amp; Cảnh báo</button></div>
+          </form>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Provider</th><th>Model / Endpoint</th><th>API Key</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+              <tbody id="ai-providers-body"></tbody>
+            </table>
+          </div>
+          <p id="ai-providers-empty" class="empty-inline muted">Chưa có API key AI nào. Thêm Claude, GPT hoặc Gemini bên dưới để bật trò chuyện &amp; phân tích tấn công bằng AI.</p>
+
+          <form id="ai-provider-form" class="field-group form-stack">
+            <h3>Thêm / Cập nhật AI Provider (Tự động Failover theo Priority)</h3>
+            <div class="form-grid">
+              <label>Nhà cung cấp<select id="ai-provider-kind"><option value="anthropic">Claude (Anthropic)</option><option value="openai">GPT / OpenRouter / Ollama (OpenAI-compatible)</option><option value="gemini">Gemini (Google)</option></select></label>
+              <label>Mã định danh (ID)<input id="ai-provider-id" type="text" value="claude-sonnet" pattern="[a-zA-Z0-9_-]{1,48}" required autocomplete="off" spellcheck="false"></label>
+            </div>
+            <div class="form-grid">
+              <label>Tên hiển thị<input id="ai-provider-name" type="text" value="Claude Sonnet" maxlength="64" required></label>
+              <label>Model<input id="ai-provider-model" type="text" value="claude-sonnet-4-5" maxlength="128" required autocomplete="off" spellcheck="false"></label>
+            </div>
+            <div class="form-grid">
+              <label>API Key (bỏ trống cho Ollama nội bộ)<input id="ai-provider-key" type="password" placeholder="sk-ant-... hoặc sk-... hoặc AIza..." autocomplete="off"></label>
+              <label>Base URL (tuỳ chọn cho OpenRouter / Ollama)<input id="ai-provider-base" type="url" placeholder="https://openrouter.ai/api/v1 hoặc http://127.0.0.1:11434/v1" autocomplete="off" spellcheck="false"></label>
+            </div>
+            <div class="form-grid">
+              <label>Độ ưu tiên Failover (số nhỏ ưu tiên trước)<input id="ai-provider-priority" type="number" min="1" max="100" value="1" required></label>
+            </div>
+            <div><button type="submit" class="button secondary">Thêm / Lưu Provider</button></div>
+          </form>
+
+          <div class="security-grid">
+            <div class="field-group form-stack">
+              <h3>Bộ nhớ sự cố VPS (Incident Memory)</h3>
+              <ul id="ai-memory-list" class="import-history"></ul>
+              <p id="ai-memory-empty" class="empty-inline muted">Chưa có ghi chú sự cố nào được lưu.</p>
+              <form id="ai-memory-form" class="form-stack">
+                <div class="form-grid">
+                  <label>Tiêu đề<input id="ai-mem-title" type="text" maxlength="120" required placeholder="Lỗi 502 site shop do hết RAM PHP"></label>
+                  <label>Mức độ<select id="ai-mem-sev"><option value="info">Info</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select></label>
+                </div>
+                <label>Cách xử lý đã xác minh<input id="ai-mem-summary" type="text" maxlength="1200" required placeholder="Tăng memory_mb lên 512 và giới hạn pm.max_children=8"></label>
+                <div><button type="submit" class="button secondary btn-sm">Lưu vào Runbook</button></div>
+              </form>
+            </div>
+            <div class="field-group form-stack">
+              <h3>Kết nối MCP Server (14 tool an toàn)</h3>
+              <p class="hint">Kết nối trực tiếp từ Claude Code, LightCode, Cursor hoặc Codex qua SSH mà không cần mở port ngoài.</p>
+              <pre id="ai-mcp-commands" class="log-output"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
+    </div>
   </div>
+
+  <aside id="ai-drawer" class="ai-drawer" aria-label="Trợ lý AI RustPanel" hidden>
+    <div class="ai-drawer-head">
+      <div><strong>Trợ lý AI RustPanel</strong><span id="ai-context-pill" class="ai-context-pill">Đang xem: overview</span></div>
+      <button type="button" id="close-ai-drawer" class="close" aria-label="Đóng trợ lý AI">×</button>
+    </div>
+    <div id="ai-quick-prompts" class="ai-quick-prompts">
+      <button type="button" class="button secondary btn-sm" data-deep="1" data-prompt="Kiểm tra xem VPS có dấu hiệu bị tấn công, lộ cổng nguy hiểm hoặc lỗi 5xx nào không?">Phân tích tấn công</button>
+      <button type="button" class="button secondary btn-sm" data-prompt="Đánh giá tài nguyên CPU, RAM và gợi ý tối ưu các website đang chạy.">Tối ưu tài nguyên</button>
+    </div>
+    <div id="ai-chat-messages" class="ai-chat-messages" role="log" aria-live="polite"></div>
+    <p id="ai-drawer-notice" class="notice" role="status" hidden></p>
+    <form id="ai-chat-form" class="ai-chat-form">
+      <textarea id="ai-chat-input" rows="2" placeholder="Hỏi về lỗi website, log tấn công hoặc cách tối ưu VPS…" required></textarea>
+      <button type="submit" id="ai-chat-submit" class="button primary btn-sm">Gửi</button>
+    </form>
+  </aside>
 
   <dialog id="backups-dialog" aria-labelledby="backups-title">
     <div class="dialog-heading"><h2 id="backups-title">Sao lưu website</h2><button type="button" class="close" data-close aria-label="Đóng sao lưu">×</button></div>

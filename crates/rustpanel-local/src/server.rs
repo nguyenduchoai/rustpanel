@@ -226,7 +226,8 @@ pub fn router(
         .merge(crate::cron::routes(root_socket.clone()))
         .merge(crate::docker::routes(root_socket.clone()))
         .merge(crate::security::routes(root_socket.clone()))
-        .merge(crate::runtimes::routes(root_socket))
+        .merge(crate::runtimes::routes(root_socket.clone()))
+        .merge(crate::ai::routes(sites.clone(), root_socket))
         .merge(crate::migrations::routes(sites))
         .route_layer(middleware::from_fn_with_state(
             auth.clone(),
@@ -334,6 +335,15 @@ pub fn router(
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/runtimes.js"),
+                )
+            }),
+        )
+        .route(
+            "/panel/assets/ai.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/ai.js"),
                 )
             }),
         )

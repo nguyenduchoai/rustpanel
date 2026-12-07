@@ -741,5 +741,46 @@ setInterval(() => {
   if (!document.hidden && session && (sites.get(selected)?.status === "pending" || Date.now() - lastRefresh >= 15000)) refresh();
 }, 5000);
 for (const host of document.querySelectorAll(".host-value")) host.textContent = location.host;
+
+(() => {
+  const shell = byId("dashboard");
+  const backdrop = byId("sidebar-backdrop");
+  const navLinks = Array.from(document.querySelectorAll("#sidebar-nav a[data-nav]"));
+
+  function setActiveNav(id) {
+    for (const a of navLinks) {
+      a.classList.toggle("active", a.dataset.nav === id);
+    }
+  }
+
+  function closeMobileMenu() {
+    shell?.classList.remove("sidebar-mobile-open");
+    if (backdrop) backdrop.hidden = true;
+  }
+
+  byId("sidebar-toggle")?.addEventListener("click", () => {
+    const collapsed = shell?.classList.toggle("sidebar-collapsed");
+    byId("sidebar-toggle").textContent = collapsed ? "Mở rộng" : "Thu gọn thanh bên";
+  });
+
+  byId("sidebar-mobile-btn")?.addEventListener("click", () => {
+    const open = shell?.classList.toggle("sidebar-mobile-open");
+    if (backdrop) backdrop.hidden = !open;
+  });
+
+  backdrop?.addEventListener("click", closeMobileMenu);
+  for (const a of navLinks) {
+    a.addEventListener("click", () => {
+      setActiveNav(a.dataset.nav);
+      closeMobileMenu();
+    });
+  }
+  window.addEventListener("hashchange", () => {
+    const id = location.hash.replace("#", "") || "overview";
+    setActiveNav(id);
+  });
+  setActiveNav(location.hash.replace("#", "") || "overview");
+})();
+
 configureForm();
 checkSession();

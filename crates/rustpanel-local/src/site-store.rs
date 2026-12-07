@@ -196,6 +196,32 @@ impl Store {
         sync_dir(&self.dir)
     }
 
+    pub(super) fn read_readonly(dir: &Path) -> Result<Registry, SiteError> {
+        let md_dir = fs::symlink_metadata(dir).map_err(|_| invalid())?;
+        let euid = owner();
+        if !md_dir.is_dir() || (md_dir.uid() != euid && euid != 0) || md_dir.mode() & 0o022 != 0 {
+            return Err(invalid());
+        }
+        let file = options().open(dir.join(STATE)).map_err(|_| invalid())?;
+        let md = file.metadata().map_err(|_| invalid())?;
+        if !md.is_file()
+            || (md.uid() != euid && euid != 0)
+            || md.mode() & 0o077 != 0
+            || md.nlink() != 1
+            || md.len() > MAX_STORE_BYTES
+        {
+            return Err(invalid());
+        }
+        let envelope: Envelope =
+            serde_json::from_reader(io::BufReader::new(file.take(MAX_STORE_BYTES + 1)))
+                .map_err(|_| invalid())?;
+        let payload = serde_json::to_vec(&envelope.state).map_err(|_| invalid())?;
+        if envelope.sha256 != hex::encode(Sha256::digest(payload)) {
+            return Err(invalid());
+        }
+        Ok(envelope.state)
+    }
+
     pub(super) fn read<T>(
         &self,
         f: impl FnOnce(&Registry) -> Result<T, SiteError>,
