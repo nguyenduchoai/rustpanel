@@ -435,6 +435,10 @@ pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
                 Err(e) => RootResponse::err(e),
             }
         }
+        RootRequest::CloudflareTunnel { op } => {
+            let _guard = exec_lock.lock().unwrap_or_else(|p| p.into_inner());
+            crate::cloudflare_tunnel::handle_op(op, is_real_system_execution())
+        }
         RootRequest::UpdateAgent {
             download_url,
             expected_sha256,

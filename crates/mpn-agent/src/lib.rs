@@ -1,6 +1,7 @@
 mod atomic_file;
 #[path = "plan-preview.rs"]
 pub mod plan_preview;
+pub mod cloudflare_tunnel;
 pub mod cron;
 pub mod databases;
 pub mod docker_sock;

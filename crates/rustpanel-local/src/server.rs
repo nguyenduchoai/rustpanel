@@ -359,6 +359,9 @@ pub fn router(
             }
         });
     }
+    origin.load_extra_origins(sites.state_dir());
+    let (backup_routes, backup_handle) =
+        crate::backups::routes_with_handle(sites.clone(), root_socket.clone());
     let protected = Router::new()
         .route("/panel/api/session", get(auth::current))
         .route("/panel/api/logout", post(auth::logout))
@@ -374,14 +377,24 @@ pub fn router(
                 .with_state(operations),
         )
         .merge(crate::settings::routes(auth.clone(), sites.clone()))
-        .merge(crate::backups::routes(sites.clone(), root_socket.clone()))
+        .merge(backup_routes)
         .merge(crate::files::routes(sites.clone(), root_socket.clone()))
         .merge(crate::databases::routes(root_socket.clone()))
         .merge(crate::cron::routes(root_socket.clone()))
         .merge(crate::docker::routes(root_socket.clone()))
         .merge(crate::security::routes(root_socket.clone()))
         .merge(crate::runtimes::routes(root_socket.clone()))
-        .merge(crate::ai::routes(sites.clone(), root_socket))
+        .merge(crate::tunnel::routes(
+            sites.clone(),
+            origin.clone(),
+            root_socket.clone(),
+        ))
+        .merge(crate::ai::routes(
+            sites.clone(),
+            root_socket,
+            backup_handle,
+            origin.clone(),
+        ))
         .merge(crate::migrations::routes(sites))
         .route_layer(middleware::from_fn_with_state(
             auth.clone(),
@@ -498,6 +511,15 @@ pub fn router(
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/ai.js"),
+                )
+            }),
+        )
+        .route(
+            "/panel/assets/tunnel.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/tunnel.js"),
                 )
             }),
         )

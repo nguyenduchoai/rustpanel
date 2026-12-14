@@ -20,6 +20,7 @@
   <script src="/panel/assets/security.js" defer></script>
   <script src="/panel/assets/runtimes.js" defer></script>
   <script src="/panel/assets/ai.js" defer></script>
+  <script src="/panel/assets/tunnel.js" defer></script>
 </head>
 <body>
   <noscript>Hãy bật JavaScript để đăng nhập và quản trị VPS bằng RustPanel.</noscript>
@@ -62,7 +63,7 @@
     <aside id="app-sidebar" class="sidebar" aria-label="Điều hướng chính">
       <div class="sidebar-head">
         <a href="#overview" class="wordmark" id="sidebar-brand" title="Tổng quan máy chủ"><span class="brand-mark" aria-hidden="true"></span><span class="brand-text">RustPanel</span></a>
-        <span class="version-pill">v1.0.1</span>
+        <span class="version-pill">v1.1.0</span>
       </div>
       <nav id="sidebar-nav" class="sidebar-nav" aria-label="Điều hướng bảng quản trị">
         <div class="nav-group">
@@ -76,6 +77,7 @@
           <a href="#databases" data-nav="databases" title="Cơ sở dữ liệu"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg><span class="nav-text">Cơ sở dữ liệu</span></a>
           <a href="#runtimes" data-nav="runtimes" title="Runtime &amp; Dịch vụ"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 15h3M1 9h3M1 15h3"/></svg><span class="nav-text">Runtime &amp; Dịch vụ</span></a>
           <a href="#docker" data-nav="docker" title="Docker"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 20 7.5M12 12v9M12 12 4 7.5"/></svg><span class="nav-text">Docker</span></a>
+          <a href="#tunnel" data-nav="tunnel" title="Cloudflare Tunnel"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 18.5h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.5 9.2 3.8 3.8 0 0 0 6.5 18.5Z"/><path d="M12 11v5M9.5 13.5 12 11l2.5 2.5"/></svg><span class="nav-text">Cloudflare Tunnel</span></a>
           <a href="#cron" data-nav="cron" title="Tác vụ Cron"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span class="nav-text">Tác vụ Cron</span></a>
         </div>
         <div class="nav-group">
@@ -368,9 +370,60 @@
         </div>
       </section>
 
+      <section id="tunnel" class="view-page module-section" aria-labelledby="tunnel-title" hidden>
+        <div class="section-heading">
+          <div><h2 id="tunnel-title">Cloudflare Tunnel</h2><p class="muted">Đưa máy chủ trong mạng gia đình (sau NAT/CGNAT) ra Internet công khai qua HTTPS mà không cần mở cổng router hay IP tĩnh.</p></div>
+          <div class="heading-actions">
+            <button type="button" class="button primary" id="tunnel-install-btn">Cài cloudflared (1-click)</button>
+            <button type="button" class="button danger" id="tunnel-stop-btn" hidden>Dừng Tunnel</button>
+            <button type="button" class="button secondary" id="tunnel-refresh-btn">Làm mới</button>
+          </div>
+        </div>
+        <div class="panel-card">
+          <div id="tunnel-status-strip" class="badge-grid"></div>
+          <div id="tunnel-public-box" class="tunnel-url-box" hidden>
+            <strong>Đường dẫn công khai đang hoạt động</strong>
+            <div class="tunnel-url-row">
+              <a id="tunnel-public-link" class="mono" href="#" target="_blank" rel="noopener noreferrer"></a>
+              <span id="tunnel-public-hint" class="hint"></span>
+            </div>
+          </div>
+          <p id="tunnel-notice" class="notice" role="status" hidden></p>
+          <div class="security-grid">
+            <form id="tunnel-quick-form" class="field-group form-stack">
+              <h3>Chế độ 1 · Quick Tunnel (Không cần tài khoản)</h3>
+              <p class="hint">Tạo nhanh tên miền <code>*.trycloudflare.com</code> trong vài giây để truy cập máy ở nhà từ bên ngoài hoặc thử nghiệm.</p>
+              <label>Chọn nhanh đích nội bộ
+                <select id="tunnel-quick-preset">
+                  <option value="https://127.0.0.1:443">RustPanel (/panel · https://127.0.0.1:443)</option>
+                  <option value="http://127.0.0.1:80">Nginx HTTP (http://127.0.0.1:80)</option>
+                  <option value="custom">Tự nhập địa chỉ 127.0.0.1:&lt;port&gt;</option>
+                </select>
+              </label>
+              <label>Địa chỉ đích nội bộ<input id="tunnel-quick-target" type="text" value="https://127.0.0.1:443" required autocomplete="off" spellcheck="false" placeholder="https://127.0.0.1:443 hoặc http://127.0.0.1:3000"></label>
+              <div><button type="submit" id="tunnel-quick-submit" class="button primary btn-sm">Mở Quick Tunnel ngay</button></div>
+            </form>
+            <form id="tunnel-token-form" class="field-group form-stack">
+              <h3>Chế độ 2 · Named Tunnel (Domain riêng vĩnh viễn)</h3>
+              <p class="hint">Tạo Tunnel trong <strong>Cloudflare Zero Trust → Networks → Tunnels</strong>, dán Token vào đây. Trong Public Hostname trỏ domain tới <code>https://127.0.0.1:443</code> (bật <em>No TLS Verify</em>) cho <code>/panel</code> hoặc <code>http://127.0.0.1:80</code> cho website.</p>
+              <label>Cloudflare Tunnel Token (lưu quyền 0600)<input id="tunnel-token-input" type="password" required autocomplete="off" spellcheck="false" placeholder="eyJhIjoi..."></label>
+              <label>Tên miền mở RustPanel (tuỳ chọn)<input id="tunnel-panel-host" type="text" autocomplete="off" spellcheck="false" placeholder="panel.nhaminh.com"></label>
+              <div><button type="submit" id="tunnel-token-submit" class="button secondary btn-sm">Lưu Token &amp; Bật Tunnel</button></div>
+            </form>
+          </div>
+          <div class="log-box">
+            <div class="toolbar-row">
+              <strong>Nhật ký cloudflared</strong>
+              <button type="button" id="tunnel-logs-btn" class="button secondary btn-sm">Xem nhật ký</button>
+            </div>
+            <pre id="tunnel-logs-output" class="log-output" hidden></pre>
+          </div>
+        </div>
+      </section>
+
       <section id="ai-center" class="view-page module-section" aria-labelledby="ai-title" hidden>
         <div class="section-heading">
-          <div><h2 id="ai-title">Trợ lý AI &amp; MCP</h2><p class="muted">Kết nối Claude, GPT, Gemini (BYOK, 0 MB RAM khi rảnh) và cấp MCP cho Claude Code / LightCode / Cursor.</p></div>
+          <div><h2 id="ai-title">Trợ lý AI &amp; MCP</h2><p class="muted">AI-First vận hành toàn bộ VPS qua 31 thao tác an toàn 3 cấp (Claude, GPT/Ollama, Gemini) &amp; MCP Server 36 tool.</p></div>
           <span id="ai-usage-badge" class="status-chip">0 lượt · 0 tokens</span>
         </div>
         <div class="panel-card">
@@ -381,7 +434,7 @@
               <label class="check"><input id="ai-allow-logs" type="checkbox" checked>Cho phép AI đọc log website (tự động che mật khẩu / token)</label>
             </div>
             <div class="form-grid">
-              <label>Chế độ hành động<select id="ai-mode"><option value="plan">Plan (Chỉ đọc &amp; tư vấn)</option><option value="guarded">Guarded (Đề xuất nút bấm, Admin duyệt mới chạy)</option><option value="auto">Auto (Tự chặn IP tấn công khi gọi Triage tự động)</option></select></label>
+              <label>Chế độ hành động<select id="ai-mode"><option value="plan">Plan (Chỉ đọc &amp; tư vấn)</option><option value="guarded">Guarded (Đề xuất kế hoạch, Admin duyệt 1-click mới chạy)</option><option value="auto">Auto (Tự chạy thao tác vận hành Tier-1; tác vụ xoá Tier-2 vẫn luôn hỏi duyệt)</option></select></label>
               <label>Provider tác vụ nhanh (Fast)<select id="ai-fast-select"></select></label>
             </div>
             <div class="form-grid">
@@ -438,10 +491,23 @@
               </form>
             </div>
             <div class="field-group form-stack">
-              <h3>Kết nối MCP Server (14 tool an toàn)</h3>
-              <p class="hint">Kết nối trực tiếp từ Claude Code, LightCode, Cursor hoặc Codex qua SSH mà không cần mở port ngoài.</p>
+              <h3>Kết nối MCP Server (36 tool vận hành toàn diện)</h3>
+              <p class="hint">Kết nối trực tiếp từ Claude Code, LightCode, Cursor hoặc Codex qua SSH để vận hành Website, Files, DB, Cron, Docker, Firewall, Runtime và Cloudflare Tunnel mà không mở raw shell.</p>
               <pre id="ai-mcp-commands" class="log-output"></pre>
             </div>
+          </div>
+          <div class="field-group form-stack">
+            <div class="toolbar-row">
+              <h3>Nhật ký thao tác AI &amp; MCP (Audit Log)</h3>
+              <button type="button" id="ai-audit-refresh" class="button secondary btn-sm">Làm mới nhật ký</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Thời gian</th><th>Nguồn / Cấp</th><th>Thao tác</th><th>Mục tiêu</th><th>Kết quả</th></tr></thead>
+                <tbody id="ai-audit-body"></tbody>
+              </table>
+            </div>
+            <p id="ai-audit-empty" class="empty-inline muted">Chưa có thao tác nào được AI hoặc MCP thực thi.</p>
           </div>
         </div>
       </section>
@@ -457,6 +523,8 @@
     <div id="ai-quick-prompts" class="ai-quick-prompts">
       <button type="button" class="button secondary btn-sm" data-deep="1" data-prompt="Kiểm tra xem VPS có dấu hiệu bị tấn công, lộ cổng nguy hiểm hoặc lỗi 5xx nào không?">Phân tích tấn công</button>
       <button type="button" class="button secondary btn-sm" data-prompt="Đánh giá tài nguyên CPU, RAM và gợi ý tối ưu các website đang chạy.">Tối ưu tài nguyên</button>
+      <button type="button" class="button secondary btn-sm" data-prompt="Kiểm tra trạng thái Database, Docker, lịch sao lưu và đề xuất các bước cần làm.">Kiểm tra DB &amp; Backup</button>
+      <button type="button" class="button secondary btn-sm" data-prompt="Kiểm tra trạng thái Cloudflare Tunnel và hướng dẫn hoặc mở Quick Tunnel đưa máy chủ ra ngoài.">Cloudflare Tunnel</button>
     </div>
     <div id="ai-chat-messages" class="ai-chat-messages" role="log" aria-live="polite"></div>
     <p id="ai-drawer-notice" class="notice" role="status" hidden></p>

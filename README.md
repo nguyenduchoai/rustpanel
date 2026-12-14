@@ -2,7 +2,7 @@
 
 RustPanel là **panel quản lý VPS mã nguồn mở viết bằng Rust**. Bạn cài trên máy chủ của mình, mở `https://<IP-VPS>/panel` rồi đăng nhập bằng tên và mật khẩu cục bộ. Một VPS có thể tự hoạt động độc lập. XGO Cloud là lựa chọn khi cần quản lý nhiều máy từ một nơi.
 
-Từ bảng điều khiển cục bộ (`rustpanel-local`), bạn có thể vận hành trọn vẹn VPS độc lập ngang hàng aaPanel: xem tải CPU/RAM/Disk, triển khai và sửa/xem log/xoá website (Tĩnh, PHP, Node.js, Python, Go, Rust, **Reverse proxy**), quản lý tệp an toàn theo site (`0600` cho `.env`), quản lý **MariaDB / PostgreSQL / MongoDB / Redis**, đặt lịch Cron, điều khiển Docker &amp; Compose stack, quản lý tường lửa/Fail2ban/WAF ModSecurity/ClamAV, cài đặt runtime 1-click, nhập site từ aaPanel/CyberPanel, sao lưu mã hóa **rustic**, và tích hợp **Trợ lý AI đa mô hình (Claude, GPT/Ollama, Gemini)** cùng **MCP Server** (`rustpanel-mcp`) hỗ trợ phân tích tấn công.
+Từ bảng điều khiển cục bộ (`rustpanel-local`), bạn có thể vận hành trọn vẹn VPS độc lập ngang hàng aaPanel: xem tải CPU/RAM/Disk kèm biểu đồ SVG trong RAM, triển khai và sửa/xem log/xoá website (Tĩnh, PHP, Node.js, Python, Go, Rust, **Reverse proxy**), quản lý tệp an toàn theo site (`0600` cho `.env`), quản lý **MariaDB / PostgreSQL / MongoDB / Redis**, đặt lịch Cron, điều khiển Docker &amp; Compose stack, đưa máy chủ trong mạng gia đình ra Internet bằng **Cloudflare Tunnel** (Quick Tunnel không cần tài khoản hoặc Named Tunnel domain riêng), quản lý tường lửa/Fail2ban/WAF ModSecurity/ClamAV, cài đặt runtime 1-click, nhập site từ aaPanel/CyberPanel, sao lưu mã hóa **rustic**, và vận hành **AI-First** với **Trợ lý AI đa mô hình (Claude, GPT/Ollama, Gemini)** cùng **MCP Server 36 tool** (`rustpanel-mcp`).
 
 ## Cấu hình VPS và RAM
 
@@ -65,15 +65,15 @@ Dùng VPS **Debian hoặc Ubuntu có systemd**, CPU `x86_64` hoặc `aarch64`, c
 1. Tải bản phát hành. Thay IP minh họa `203.0.113.10` bằng địa chỉ mà trình duyệt của bạn dùng để tới VPS.
 
    ```sh
-   git clone --depth 1 --branch v1.0.1 https://github.com/nguyenduchoai/rustpanel.git
+   git clone --depth 1 --branch v1.1.0 https://github.com/nguyenduchoai/rustpanel.git
    cd rustpanel
    sudo ./scripts/install-local.sh --ip 203.0.113.10 --user admin
    ```
 
-2. Nhập mật khẩu Panel khi được hỏi. Mật khẩu này độc lập với tài khoản SSH. Trình cài chọn đúng binary cho CPU, đối chiếu SHA-256 và in URL cùng dấu vân tay SHA-256 của chứng chỉ.
+2. Nhập mật khẩu Panel khi được hỏi (hoặc nhấn `Enter` / truyền `--generate-password` để trình cài tự sinh mật khẩu ngẫu nhiên 20 ký tự). Mật khẩu này độc lập với tài khoản SSH. Sau khi cài xong, trình cài in **khung thông tin đăng nhập** đầy đủ gồm URL, tên đăng nhập, mật khẩu vừa tạo (nếu tự sinh), dấu vân tay SHA-256 của chứng chỉ TLS và lệnh MCP.
 3. Mở `https://203.0.113.10/panel` bằng IP thật và đăng nhập. Mặc định trình cài tạo chứng chỉ tự ký chứa IP. Nếu trình duyệt yêu cầu xác nhận, đối chiếu dấu vân tay với kết quả trên console tin cậy của VPS. Nếu đã có chứng chỉ được trình duyệt tin cậy cho IP, truyền thêm `--cert /đường/dẫn/fullchain.pem --key /đường/dẫn/privkey.pem`. Chạy lại với hai đường dẫn này sau khi gia hạn chứng chỉ riêng.
 
-Để nâng một bản cài chuẩn từ v0.2.x, v0.3.x, v0.4.x hoặc v1.0.0, sao lưu dữ liệu Panel, webroot, database của các site và cấu hình Nginx. Tải tag `v1.0.1` vào thư mục mới rồi chạy lại trình cài với cùng IP. Nếu đang dùng chứng chỉ riêng, truyền lại `--cert` và `--key`. Tài khoản quản trị và dữ liệu hiện có được giữ nguyên khi nâng cấp.
+Để nâng một bản cài chuẩn từ v0.2.x, v0.3.x, v0.4.x hoặc v1.0.x, sao lưu dữ liệu Panel, webroot, database của các site và cấu hình Nginx. Tải tag `v1.1.0` vào thư mục mới rồi chạy lại trình cài với cùng IP. Nếu đang dùng chứng chỉ riêng, truyền lại `--cert` và `--key`. Tài khoản quản trị và dữ liệu hiện có được giữ nguyên khi nâng cấp.
 
 Từ v0.3.1, vhost của Panel chọn chứng chỉ IP cho cả trình duyệt kết nối bằng IP trực tiếp sau khi VPS có thêm website HTTPS. Nếu Panel và các dịch vụ khác cùng dùng một vhost IP do quản trị viên tự cấu hình, hãy giữ các `location` và đường dẫn gia hạn chứng chỉ trong vhost đó. Cấu hình `default_server` trên listener 443 phục vụ IP và chỉ định chứng chỉ có IP trong SAN. Kiểm tra bằng `nginx -t` trước khi reload, rồi mở cả `https://<IP-VPS>/panel` và từng tên miền HTTPS.
 
@@ -111,13 +111,18 @@ Khi triển khai lại từ Git, Panel chỉ cập nhật theo kiểu fast-forwa
 
 Khi thay app systemd đang chạy sau Nginx do Panel tạo, bản cũ tiếp tục nhận truy cập qua một cổng loopback trong lúc khởi động bản mới. Nếu kết nối cũ còn truyền dữ liệu khi hết thời gian chờ, Panel giữ bản đang phục vụ để quản trị viên có thể thử lại sau. Panel thử cấu hình TLS mới trên loopback, rồi xác nhận đúng mã phiên bản qua địa chỉ chính thức. Nếu helper bị ngắt giữa chừng, lần khởi động sau tự đọc nhật ký để khôi phục. Nếu bản mới đã có thể nhận ghi trước khi kiểm tra cuối thất bại, thư mục của lần triển khai đó được giữ để đối chiếu.
 
-## Trợ lý AI & MCP Server (`v1.0.0+`)
+## Trợ lý AI-First, MCP Server (36 tool) & Cloudflare Tunnel (`v1.1.0`)
 
-RustPanel tích hợp **Trợ lý AI BYOK** ngay trong panel (`0 MB RAM` khi rảnh, hỗ trợ **Claude / Anthropic**, **GPT / OpenRouter / Ollama**, và **Google Gemini**) có tự động chuyển dự phòng khi lỗi hoặc hết quota:
+RustPanel tích hợp kiến trúc **AI-First BYOK** ngay trong panel (`0 MB RAM` khi rảnh, hỗ trợ **Claude / Anthropic**, **GPT / OpenRouter / Ollama**, và **Google Gemini**) có tự động chuyển dự phòng khi lỗi hoặc hết quota:
 
-- **Phân tích tấn công & Quét cổng (`Bảo mật → Phân tích tấn công & Quét cổng`)**: Trình thu thập viết bằng Rust kiểm tra cổng lắng nghe công khai (`0.0.0.0`), mẫu log Nginx 4xx/5xx/probe, cảnh báo ModSecurity WAF và Fail2ban trước khi gửi bản tóm tắt đã che secret tới AI.
-- **3 chế độ bảo vệ**: `Plan` (chỉ đọc), `Guarded` *(mặc định — hiện nút Duyệt 1-click cho Admin xác nhận trước khi `mpn-root` chạy)*, và `Auto` (tự chặn IP tấn công theo policy + thông báo Telegram/Webhook).
-- **MCP Server qua SSH**: Kết nối **Claude Code**, **LightCode**, **Cursor** hoặc **Codex** với VPS qua 14 tool an toàn (không lộ raw shell hay mật khẩu):
+- **Vận hành toàn diện 10 phân hệ theo 3 tầng an toàn (31 thao tác)**:
+  - **Tier-0 (Đọc tự động nhiều bước)**: AI tự gọi tool đọc log site, liệt kê/đọc tệp (đã che secret), kiểm tra DB, Docker, Cron, Backup, Runtime, Bảo mật và Cloudflare Tunnel trước khi kết luận.
+  - **Tier-1 (Vận hành ngày-2)**: Tạo/sửa/redeploy/bật HTTPS cho website, ghi tệp (`0600` bắt buộc cho `.env`), tạo/đổi mật khẩu DB (MariaDB/PostgreSQL/MongoDB), thêm/chạy thử Cron, điều khiển container & deploy Compose stack, mở/đóng cổng & chặn IP tường lửa, cài runtime 1-click, chạy sao lưu/đặt lịch, cài & mở Cloudflare Tunnel — hỗ trợ duyệt từng bước hoặc **Duyệt & chạy toàn bộ kế hoạch** 1-click (và tự chạy Tier-1 ở chế độ `Auto`).
+  - **Tier-2 (Tác vụ phá huỷ — xoá site / DB / tệp / Cron)**: luôn bắt buộc Admin xác nhận tường minh, không bao giờ tự chạy mù; mọi thao tác AI & MCP đều được ghi vào **AI Audit Log** (`ai-audit.json`).
+- **Cloudflare Tunnel tích hợp sẵn (`Hạ tầng → Cloudflare Tunnel`)**: Đưa máy chủ/mini PC đặt trong mạng gia đình (sau NAT/CGNAT, không cần mở cổng router hay IP tĩnh) ra Internet công khai qua HTTPS bằng 1 click:
+  - **Quick Tunnel (`*.trycloudflare.com`)**: không cần tài khoản Cloudflare, tự động cho phép Origin truy cập `/panel`.
+  - **Named Tunnel (Token)**: lưu `TUNNEL_TOKEN` quyền `0600`, gắn tên miền riêng bền vững cho `/panel` và toàn bộ website Nginx.
+- **MCP Server qua SSH (36 tool an toàn)**: Kết nối **Claude Code**, **LightCode**, **Cursor** hoặc **Codex** với VPS (không lộ raw shell, mọi lệnh ghi đều vào Audit Log):
 
 ```sh
 claude mcp add rustpanel -- ssh root@<IP-VPS> rustpanel-mcp

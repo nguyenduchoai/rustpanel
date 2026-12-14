@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod cloudflare;
 pub mod cron;
 pub mod database;
 pub mod docker;
@@ -12,6 +13,10 @@ pub mod site;
 pub mod tunnel;
 
 pub use backup::{BackupAction, BackupSnapshot};
+pub use cloudflare::{
+    is_valid_tunnel_hostname, is_valid_tunnel_token, validate_quick_target_url,
+    CloudflareTunnelOp, CloudflareTunnelStatus,
+};
 pub use cron::{
     is_valid_cron_id, is_valid_cron_schedule, is_valid_cron_user, CronJob, CronOp, CronRunResult,
 };

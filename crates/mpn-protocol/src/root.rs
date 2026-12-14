@@ -132,6 +132,9 @@ pub enum RootRequest {
     InstallRuntime {
         runtime_label: String,
     },
+    CloudflareTunnel {
+        op: crate::cloudflare::CloudflareTunnelOp,
+    },
     UpdateAgent {
         download_url: String,
         expected_sha256: String,

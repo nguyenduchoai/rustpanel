@@ -13,7 +13,9 @@
   const fastSelect = byId("ai-fast-select");
   const deepSelect = byId("ai-deep-select");
   const memoryList = byId("ai-memory-list");
+  const auditBody = byId("ai-audit-body");
   const mcpCmdEl = byId("ai-mcp-commands");
+  const auditTime = new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "medium" });
 
   let aiConfig = null;
   let chatHistory = [];
@@ -74,16 +76,41 @@
       wrap.append(meta);
     }
 
+    if (role === "assistant" && Array.isArray(data.auto_executed) && data.auto_executed.length) {
+      const autoBox = document.createElement("div");
+      autoBox.className = "ai-auto-box";
+      const heading = document.createElement("strong");
+      heading.textContent = "Đã tự động thực thi (Chế độ Auto · Tier-1):";
+      autoBox.append(heading);
+      for (const item of data.auto_executed) {
+        const line = document.createElement("div");
+        line.textContent = (item.ok ? "✓ " : "✗ ") + describeAction(item.action || {}) +
+          (item.error ? " — " + item.error : "");
+        autoBox.append(line);
+      }
+      wrap.append(autoBox);
+    }
+
     if (role === "assistant" && Array.isArray(data.proposed_actions) && data.proposed_actions.length) {
       const bar = document.createElement("div");
       bar.className = "ai-actions-row";
+      const tier1Actions = data.proposed_actions.filter((a) => !isDestructiveAction(a));
+      if (tier1Actions.length >= 2) {
+        const allBtn = document.createElement("button");
+        allBtn.type = "button";
+        allBtn.className = "button primary btn-sm";
+        allBtn.textContent = "Duyệt & chạy tất cả (" + tier1Actions.length + " bước)";
+        allBtn.addEventListener("click", () => runBatchActions(tier1Actions, allBtn, bar, wrap));
+        bar.append(allBtn);
+      }
       for (const act of data.proposed_actions) {
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = act.action === "firewall_block_ip" ? "button danger btn-sm" : "button secondary btn-sm";
-        btn.textContent = "Duyệt: " + describeAction(act);
+        const destructive = isDestructiveAction(act);
+        btn.className = (destructive || act.action === "firewall_block_ip") ? "button danger btn-sm" : "button secondary btn-sm";
+        btn.textContent = (destructive ? "⚠ Tier-2: " : "Duyệt: ") + describeAction(act);
         btn.title = act.reason || "";
-        btn.addEventListener("click", () => runApprovedAction(act, btn));
+        btn.addEventListener("click", () => runApprovedAction(act, btn, wrap));
         bar.append(btn);
       }
       wrap.append(bar);
@@ -93,33 +120,168 @@
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
+  function isDestructiveAction(act) {
+    return ["delete_site", "delete_site_file", "delete_database", "delete_cron_job"].includes(act?.action);
+  }
+
   function describeAction(act) {
-    switch (act.action) {
+    switch (act?.action) {
+      case "create_site": return "Tạo website " + (act.site?.name || "");
+      case "update_site": return "Cập nhật site " + act.site;
+      case "redeploy_site": return "Triển khai lại " + act.site;
+      case "enable_https": return "Bật HTTPS " + act.site;
+      case "restart_site": return "Restart " + act.site;
+      case "start_site": return "Bật " + act.site;
+      case "stop_site": return "Dừng " + act.site;
+      case "delete_site": return "Xoá website " + act.site + (act.purge_files ? " (+mã nguồn)" : "");
+      case "write_site_file": return "Lưu tệp " + act.site + ":" + act.rel_path;
+      case "delete_site_file": return "Xoá tệp " + act.site + ":" + act.rel_path;
+      case "create_database": return "Tạo DB " + act.engine + "/" + act.db_name;
+      case "reset_database_password": return "Đổi mật khẩu DB " + act.username;
+      case "delete_database": return "Xoá DB " + act.engine + "/" + act.db_name;
+      case "upsert_cron_job": return "Lưu Cron " + (act.job?.id || "");
+      case "run_cron_job": return "Chạy thử Cron " + act.id;
+      case "delete_cron_job": return "Xoá Cron " + act.id;
+      case "control_docker_container": return "Docker " + act.docker_action + " " + act.container_id;
+      case "deploy_docker_stack": return "Triển khai stack " + act.stack_name;
+      case "firewall_allow_port": return "Mở cổng " + act.port + "/" + act.proto;
+      case "firewall_remove_port": return "Đóng cổng " + act.port + "/" + act.proto;
       case "firewall_block_ip": return "Chặn IP " + act.ip;
       case "firewall_unblock_ip": return "Bỏ chặn " + act.ip;
       case "fail2ban_unban": return "Mở khoá " + act.ip;
       case "malware_scan_start": return "Quét mã độc (" + act.scope + ")";
-      case "restart_site": return "Restart " + act.site;
-      case "start_site": return "Bật " + act.site;
-      case "stop_site": return "Dừng " + act.site;
+      case "install_runtime": return "Cài runtime " + act.runtime_label;
+      case "backup_now": return "Sao lưu ngay " + act.site + " (" + act.profile + ")";
+      case "set_backup_schedule": return "Lịch sao lưu " + act.site + (act.hour_utc === null ? " (tắt)" : " (" + act.hour_utc + ":00 UTC)");
+      case "install_cloudflared": return "Cài Cloudflare Tunnel";
+      case "start_quick_tunnel": return "Mở Quick Tunnel → " + act.target_url;
+      case "stop_tunnel": return "Dừng Cloudflare Tunnel";
       case "save_incident_note": return "Lưu runbook: " + act.title;
-      default: return act.action;
+      default: return act?.action || "Thao tác";
     }
   }
 
-  async function runApprovedAction(act, btn) {
+  function showActionResultDetails(res, wrap) {
+    if (!wrap || !res) return;
+    if (res.password) {
+      const box = document.createElement("div");
+      box.className = "ai-result-creds";
+      box.textContent =
+        "Thông tin kết nối (chỉ hiện 1 lần): Engine=" + (res.engine || "") +
+        (res.db_name ? " | DB=" + res.db_name : "") +
+        " | User=" + (res.username || "") +
+        " | Password=" + res.password;
+      wrap.append(box);
+    }
+    if (res.status?.public_url) {
+      const box = document.createElement("div");
+      box.className = "ai-result-creds";
+      box.textContent = "Cloudflare Tunnel URL: " + res.status.public_url;
+      wrap.append(box);
+    }
+  }
+
+  function notifyPanelsAfterAction(actionName) {
+    if (["backup_now", "set_backup_schedule"].includes(actionName)) {
+      document.dispatchEvent(new Event("rustpanel-backups-updated"));
+    }
+    if (["install_cloudflared", "start_quick_tunnel", "stop_tunnel"].includes(actionName)) {
+      document.dispatchEvent(new Event("rustpanel-tunnel-refresh"));
+    }
+    if (["create_site", "update_site", "redeploy_site", "enable_https", "restart_site", "start_site", "stop_site", "delete_site"].includes(actionName)) {
+      if (typeof refresh === "function") refresh();
+    }
+  }
+
+  async function runApprovedAction(act, btn, wrap) {
     if (!session || btn.disabled) return;
+    let payload = act;
+    if (isDestructiveAction(act)) {
+      const ok = window.confirm(
+        "CẢNH BÁO TIER-2 (PHÁ HUỶ):\nBạn có chắc chắn muốn thực hiện: " + describeAction(act) + "?\nLý do: " + (act.reason || ""),
+      );
+      if (!ok) return;
+      payload = { ...act, confirm: true };
+    }
     btn.disabled = true;
     chatNotice("Đang gửi lệnh đã duyệt tới mpn-root…");
     try {
-      const res = await request("ai/execute", { active: session, body: act });
+      const res = await request("ai/execute", { active: session, body: payload });
       btn.textContent = "✓ Đã thực thi: " + describeAction(act);
       chatNotice(res.message || "Thao tác hoàn tất.");
+      showActionResultDetails(res, wrap);
+      notifyPanelsAfterAction(act.action);
       if (act.action === "save_incident_note") await refreshMemory();
+      await refreshAudit();
     } catch (e) {
       btn.disabled = false;
       chatNotice(e.message, true);
     }
+  }
+
+  async function runBatchActions(actions, allBtn, bar, wrap) {
+    if (!session || allBtn.disabled) return;
+    allBtn.disabled = true;
+    chatNotice("Đang thực thi kế hoạch " + actions.length + " bước…");
+    try {
+      const res = await request("ai/execute-batch", { active: session, body: { actions } });
+      allBtn.textContent = res.ok
+        ? "✓ Đã chạy xong " + res.completed + "/" + res.total + " bước"
+        : "⚠ Hoàn thành " + res.completed + "/" + res.total + " bước";
+      for (const b of bar.querySelectorAll("button")) {
+        if (b !== allBtn && !b.textContent.startsWith("⚠ Tier-2:")) b.disabled = true;
+      }
+      for (const item of res.results || []) {
+        if (item.ok && item.result) showActionResultDetails(item.result, wrap);
+        if (item.ok) notifyPanelsAfterAction(item.action);
+      }
+      chatNotice(res.ok ? "Đã hoàn thành toàn bộ kế hoạch." : "Kế hoạch dừng do có bước lỗi — kiểm tra nhật ký AI Audit.", !res.ok);
+      await refreshAudit();
+    } catch (e) {
+      allBtn.disabled = false;
+      chatNotice(e.message, true);
+    }
+  }
+
+  async function refreshAudit() {
+    if (!session || !auditBody) return;
+    const active = session;
+    try {
+      const items = await request("ai/audit", { active });
+      if (session !== active) return;
+      auditBody.replaceChildren();
+      for (const entry of items || []) {
+        const tr = document.createElement("tr");
+        const tdTime = document.createElement("td");
+        tdTime.className = "mono";
+        const dt = new Date(entry.timestamp);
+        tdTime.textContent = Number.isNaN(dt.valueOf()) ? entry.timestamp : auditTime.format(dt);
+
+        const tdActor = document.createElement("td");
+        tdActor.className = "mono";
+        tdActor.textContent = (entry.actor || "ai") + " · " + (entry.tier || "tier1");
+
+        const tdAction = document.createElement("td");
+        tdAction.className = "mono";
+        tdAction.textContent = entry.action || "";
+
+        const tdTarget = document.createElement("td");
+        tdTarget.className = "mono";
+        tdTarget.textContent = entry.target || "—";
+
+        const tdRes = document.createElement("td");
+        const st = document.createElement("span");
+        st.className = "state";
+        st.dataset.tone = entry.ok ? "good" : "bad";
+        st.textContent = (entry.ok ? "OK" : "Lỗi") + (entry.detail ? " · " + entry.detail : "");
+        tdRes.append(st);
+
+        tr.append(tdTime, tdActor, tdAction, tdTarget, tdRes);
+        auditBody.append(tr);
+      }
+      const empty = byId("ai-audit-empty");
+      if (empty) empty.hidden = (items || []).length > 0;
+    } catch {}
   }
 
   async function sendChat(text, deep = false) {
@@ -143,6 +305,7 @@
       appendChatBubble("assistant", res);
       chatHistory.push({ role: "user", content: msg }, { role: "assistant", content: res.reply || "" });
       await refreshAiConfig();
+      if (Array.isArray(res.auto_executed) && res.auto_executed.length) await refreshAudit();
     } catch (e) {
       if (session === active) chatNotice(e.message, true);
     } finally {
@@ -433,12 +596,15 @@
     byId("ai-context-pill").textContent = "Đang xem: " + view;
   });
 
+  byId("ai-audit-refresh")?.addEventListener("click", refreshAudit);
+
   document.addEventListener("rustpanel-overview-loaded", () => {
     renderMcpSnippet();
     if (!initialLoaded) {
       initialLoaded = true;
       refreshAiConfig();
       refreshMemory();
+      refreshAudit();
     }
   });
 
@@ -446,6 +612,7 @@
     initialLoaded = false;
     chatHistory = [];
     messagesEl.replaceChildren();
+    if (auditBody) auditBody.replaceChildren();
     closeDrawer();
     cfgNotice();
   });

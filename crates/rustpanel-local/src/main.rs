@@ -20,6 +20,7 @@ mod security;
 mod server;
 mod settings;
 mod sites;
+mod tunnel;
 
 #[cfg(test)]
 #[path = "server-tests.rs"]

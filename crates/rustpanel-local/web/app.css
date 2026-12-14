@@ -372,3 +372,9 @@ input[type="checkbox"] { width: 18px; height: 18px; flex: none; accent-color: va
 @media (max-width: 560px) {
   .summary-grid { grid-template-columns: 1fr; }
 }
+
+.tunnel-url-box { padding: 12px 15px; border: 1px solid #86b394; border-left: 4px solid #286343; border-radius: 8px; background: #eaf4ec; display: grid; gap: 6px; }
+.tunnel-url-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
+.tunnel-url-row a { font-weight: 650; color: #194d34; }
+.ai-auto-box { padding: 8px 10px; border-radius: 6px; background: #e6f2e8; border: 1px solid #b5d4ba; font-size: .82rem; display: grid; gap: 4px; }
+.ai-result-creds { padding: 8px 10px; border-radius: 6px; background: #fdf5e4; border: 1px solid #e0ba74; font: .8rem/1.45 var(--mono); overflow-wrap: anywhere; }

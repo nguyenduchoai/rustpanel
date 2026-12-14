@@ -11,8 +11,10 @@ use uuid::Uuid;
 
 const CONFIG_FILE: &str = "ai-config.json";
 const MEMORY_FILE: &str = "ai-memory.json";
+const AUDIT_FILE: &str = "ai-audit.json";
 const MAX_STATE_BYTES: u64 = 1024 * 1024;
 const MAX_MEMORY_ITEMS: usize = 60;
+const MAX_AUDIT_ITEMS: usize = 120;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -184,6 +186,20 @@ pub struct IncidentNote {
     pub summary: String,
     pub severity: String,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiAuditEntry {
+    pub id: String,
+    pub timestamp: DateTime<Utc>,
+    pub actor: String,
+    pub tier: String,
+    pub action: String,
+    pub target: String,
+    pub summary: String,
+    pub ok: bool,
+    pub detail: String,
 }
 
 pub fn mask_secret_hint(secret: &str) -> String {
@@ -474,4 +490,37 @@ pub fn delete_memory(data_dir: &Path, id: &str) -> Result<Vec<IncidentNote>, Str
     }
     write_json_private(data_dir, MEMORY_FILE, &notes)?;
     Ok(notes)
+}
+
+pub fn load_audit(data_dir: &Path) -> Result<Vec<AiAuditEntry>, String> {
+    read_json_private(&data_dir.join(AUDIT_FILE))
+}
+
+pub fn append_audit(
+    data_dir: &Path,
+    actor: &str,
+    tier: &str,
+    action: &str,
+    target: &str,
+    summary: &str,
+    ok: bool,
+    detail: &str,
+) {
+    let mut entries = load_audit(data_dir).unwrap_or_default();
+    entries.insert(
+        0,
+        AiAuditEntry {
+            id: Uuid::new_v4().to_string(),
+            timestamp: Utc::now(),
+            actor: actor.chars().take(32).collect(),
+            tier: tier.chars().take(16).collect(),
+            action: action.chars().take(64).collect(),
+            target: target.chars().take(160).collect(),
+            summary: summary.chars().take(240).collect(),
+            ok,
+            detail: detail.chars().take(500).collect(),
+        },
+    );
+    entries.truncate(MAX_AUDIT_ITEMS);
+    let _ = write_json_private(data_dir, AUDIT_FILE, &entries);
 }

@@ -284,8 +284,14 @@ async fn local_modules_enforce_auth_validation_and_dispatch_over_root_socket() {
                             engine,
                             DatabaseEngine::Postgres | DatabaseEngine::Mongodb
                         ));
-                        assert!(matches!(db_name.as_str(), "shop_db" | "app_mongo"));
-                        assert!(matches!(username.as_str(), "shop_user" | "app_user"));
+                        assert!(matches!(
+                            db_name.as_str(),
+                            "shop_db" | "app_mongo" | "ai_app_db"
+                        ));
+                        assert!(matches!(
+                            username.as_str(),
+                            "shop_user" | "app_user" | "ai_app_user"
+                        ));
                         assert!(password.len() >= 12);
                         RootResponse::ok("Created DB")
                     }
@@ -396,6 +402,82 @@ async fn local_modules_enforce_auth_validation_and_dispatch_over_root_socket() {
                 RootRequest::InstallRuntime { runtime_label } => {
                     RootResponse::ok(format!("Installed {runtime_label}"))
                 }
+                RootRequest::CloudflareTunnel { op } => match op {
+                    mpn_protocol::CloudflareTunnelOp::Status => RootResponse {
+                        ok: true,
+                        message: "tunnel_status".into(),
+                        logs: vec![],
+                        data: Some(json!({
+                            "installed": true,
+                            "binary_path": "/usr/local/bin/cloudflared",
+                            "version": "cloudflared version 2026.1.0",
+                            "service_active": false,
+                            "service_state": "inactive",
+                            "mode": "none",
+                            "has_token": false,
+                            "panel_hostname": null,
+                            "quick_target_url": null,
+                            "public_url": null
+                        })),
+                    },
+                    mpn_protocol::CloudflareTunnelOp::Install => RootResponse {
+                        ok: true,
+                        message: "Installed cloudflared".into(),
+                        logs: vec![],
+                        data: Some(json!({
+                            "installed": true,
+                            "service_active": false,
+                            "mode": "none"
+                        })),
+                    },
+                    mpn_protocol::CloudflareTunnelOp::StartQuick { target_url } => RootResponse {
+                        ok: true,
+                        message: "Started Quick Tunnel".into(),
+                        logs: vec![],
+                        data: Some(json!({
+                            "installed": true,
+                            "service_active": true,
+                            "service_state": "active",
+                            "mode": "quick",
+                            "quick_target_url": target_url,
+                            "public_url": "https://home-test-1234.trycloudflare.com"
+                        })),
+                    },
+                    mpn_protocol::CloudflareTunnelOp::ConfigureToken { panel_hostname, .. } => {
+                        RootResponse {
+                            ok: true,
+                            message: "Configured Named Tunnel".into(),
+                            logs: vec![],
+                            data: Some(json!({
+                                "installed": true,
+                                "service_active": true,
+                                "service_state": "active",
+                                "mode": "token",
+                                "has_token": true,
+                                "panel_hostname": panel_hostname,
+                                "public_url": panel_hostname.as_ref().map(|h| format!("https://{h}"))
+                            })),
+                        }
+                    }
+                    mpn_protocol::CloudflareTunnelOp::Stop => RootResponse {
+                        ok: true,
+                        message: "Stopped Tunnel".into(),
+                        logs: vec![],
+                        data: Some(json!({
+                            "installed": true,
+                            "service_active": false,
+                            "service_state": "inactive",
+                            "mode": "none",
+                            "public_url": null
+                        })),
+                    },
+                    mpn_protocol::CloudflareTunnelOp::Logs { tail } => RootResponse {
+                        ok: true,
+                        message: "tunnel_logs".into(),
+                        logs: vec![],
+                        data: Some(json!({ "logs": format!("tail={tail}") })),
+                    },
+                },
                 _ => RootResponse::err("unexpected request"),
             };
             let line = serde_json::to_string(&resp).unwrap() + "\n";
@@ -903,6 +985,125 @@ async fn local_modules_enforce_auth_validation_and_dispatch_over_root_socket() {
     )
     .await;
     assert!(mem_after_del.as_array().unwrap().is_empty());
+
+    // 14. AI-First full operational execution (Tier-1, Tier-2 confirmation guard, batch, audit)
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/ai/execute",
+            &auth_post,
+            Some(json!({
+                "action": "delete_database",
+                "engine": "postgres",
+                "db_name": "shop_db",
+                "reason": "Unconfirmed drop"
+            })),
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let ai_db = body_json(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/ai/execute",
+            &auth_post,
+            Some(json!({
+                "action": "create_database",
+                "engine": "postgres",
+                "db_name": "ai_app_db",
+                "username": "ai_app_user",
+                "reason": "Provision DB for new app"
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(ai_db["ok"], true);
+    assert!(ai_db["password"].as_str().unwrap().len() >= 20);
+
+    let batch = body_json(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/ai/execute-batch",
+            &auth_post,
+            Some(json!({
+                "actions": [
+                    {"action": "firewall_allow_port", "port": 8080, "proto": "tcp", "reason": "Open API port"},
+                    {"action": "install_runtime", "runtime_label": "redis", "reason": "Install Redis cache"}
+                ]
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(batch["ok"], true);
+    assert_eq!(batch["completed"], 2);
+
+    let audit = body_json(
+        request(&app, Method::GET, "/panel/api/ai/audit", &[("cookie", &cookie)], None).await,
+    )
+    .await;
+    assert!(audit.as_array().unwrap().len() >= 3);
+
+    // 15. Built-in Cloudflare Tunnel routes (SSRF rejection, Quick Tunnel, Named Token, Stop, Logs)
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/tunnel/quick",
+            &auth_post,
+            Some(json!({"target_url": "http://169.254.169.254"})),
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let quick = body_json(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/tunnel/quick",
+            &auth_post,
+            Some(json!({"target_url": "https://127.0.0.1:443"})),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(quick["public_url"], "https://home-test-1234.trycloudflare.com");
+    assert_eq!(quick["allowed_origins"][0], "https://home-test-1234.trycloudflare.com");
+
+    let named = body_json(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/tunnel/token",
+            &auth_post,
+            Some(json!({
+                "token": "eyJhIjoiMTIzNDU2Nzg5MCIsInQiOiJhYmNkZWZnaCJ9",
+                "panel_hostname": "panel.home.example.com"
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(named["allowed_origins"][0], "https://panel.home.example.com");
+
+    let tlogs = body_json(
+        request(&app, Method::GET, "/panel/api/tunnel/logs?tail=50", &[("cookie", &cookie)], None).await,
+    )
+    .await;
+    assert_eq!(tlogs["logs"], "tail=50");
+
+    let stopped = body_json(
+        request(&app, Method::POST, "/panel/api/tunnel/stop", &auth_post, Some(json!({}))).await,
+    )
+    .await;
+    assert_eq!(stopped["service_active"], false);
+    assert!(stopped["allowed_origins"].as_array().unwrap().is_empty());
 
     let overview = body_json(
         request(

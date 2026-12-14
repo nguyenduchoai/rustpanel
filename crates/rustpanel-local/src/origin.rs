@@ -5,18 +5,25 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use std::{io, sync::Arc};
+use std::{
+    fs, io,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    sync::{Arc, RwLock},
+};
 use url::Url;
 
-pub struct ManagementOrigin {
+const TUNNEL_ORIGINS_FILE: &str = "tunnel-origins.json";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedOrigin {
     serialized: String,
     authority: String,
-    pub host: String,
-    pub port: u16,
+    port: u16,
 }
 
-impl ManagementOrigin {
-    pub fn parse(value: &str) -> io::Result<Self> {
+impl ParsedOrigin {
+    fn parse(value: &str) -> io::Result<(Self, String)> {
         let invalid = || {
             io::Error::other(
                 "RUSTPANEL_ORIGIN must be a canonical HTTPS origin, e.g. https://192.0.2.10",
@@ -28,25 +35,133 @@ impl ManagementOrigin {
             return Err(invalid());
         }
         let host = url.host().ok_or_else(invalid)?;
+        let port = url.port_or_known_default().ok_or_else(invalid)?;
+        Ok((
+            Self {
+                authority: serialized["https://".len()..].into(),
+                serialized,
+                port,
+            },
+            host.to_string().trim_matches(['[', ']']).to_owned(),
+        ))
+    }
+
+    fn matches_host(&self, actual_host: &str) -> bool {
+        actual_host.eq_ignore_ascii_case(&self.authority)
+            || (self.port == 443
+                && actual_host
+                    .strip_suffix(":443")
+                    .is_some_and(|h| h.eq_ignore_ascii_case(&self.authority)))
+    }
+}
+
+pub struct ManagementOrigin {
+    primary: ParsedOrigin,
+    extra: RwLock<Vec<ParsedOrigin>>,
+    pub host: String,
+    pub port: u16,
+}
+
+impl ManagementOrigin {
+    pub fn parse(value: &str) -> io::Result<Self> {
+        let (primary, host) = ParsedOrigin::parse(value)?;
+        let port = primary.port;
         Ok(Self {
-            authority: serialized["https://".len()..].into(),
-            host: host.to_string().trim_matches(['[', ']']).to_owned(),
-            serialized,
-            port: url.port_or_known_default().ok_or_else(invalid)?,
+            primary,
+            extra: RwLock::new(Vec::new()),
+            host,
+            port,
         })
+    }
+
+    /// Load optional persisted Cloudflare Tunnel HTTPS origins (e.g. `https://panel.home.example.com`)
+    /// so admins behind home NAT/CGNAT can access `/panel/` over Cloudflare Tunnel without relaxing CSP/CSRF.
+    pub fn load_extra_origins(&self, data_dir: &Path) {
+        let path = data_dir.join(TUNNEL_ORIGINS_FILE);
+        let Ok(raw) = fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) else {
+            return;
+        };
+        let parsed: Vec<ParsedOrigin> = list
+            .into_iter()
+            .filter_map(|s| ParsedOrigin::parse(s.trim()).ok().map(|(p, _)| p))
+            .filter(|p| p.serialized != self.primary.serialized)
+            .take(4)
+            .collect();
+        if let Ok(mut guard) = self.extra.write() {
+            *guard = parsed;
+        }
+    }
+
+    pub fn set_tunnel_origin(
+        &self,
+        data_dir: &Path,
+        origin_opt: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let mut next = Vec::new();
+        if let Some(raw) = origin_opt.map(str::trim).filter(|s| !s.is_empty()) {
+            let normalized = if raw.starts_with("https://") {
+                raw.trim_end_matches('/').to_ascii_lowercase()
+            } else {
+                format!("https://{}", raw.trim_end_matches('/').to_ascii_lowercase())
+            };
+            let (parsed, _) = ParsedOrigin::parse(&normalized)
+                .map_err(|_| "Địa chỉ origin HTTPS của Cloudflare Tunnel không hợp lệ.".to_string())?;
+            if parsed.serialized != self.primary.serialized {
+                next.push(parsed);
+            }
+        }
+        let serialized_list: Vec<String> = next.iter().map(|p| p.serialized.clone()).collect();
+        if let Ok(mut guard) = self.extra.write() {
+            *guard = next;
+        }
+        let _ = fs::create_dir_all(data_dir);
+        if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(data_dir) {
+            if serde_json::to_writer_pretty(tmp.as_file_mut(), &serialized_list).is_ok() {
+                let _ = tmp
+                    .as_file()
+                    .set_permissions(fs::Permissions::from_mode(0o600));
+                let _ = tmp.as_file().sync_all();
+                let _ = tmp.persist(data_dir.join(TUNNEL_ORIGINS_FILE));
+            }
+        }
+        Ok(serialized_list)
+    }
+
+    pub fn extra_origins(&self) -> Vec<String> {
+        self.extra
+            .read()
+            .map(|g| g.iter().map(|p| p.serialized.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    fn resolve_matched_origin(&self, actual_host: &str) -> Option<String> {
+        if self.primary.matches_host(actual_host) {
+            return Some(self.primary.serialized.clone());
+        }
+        if let Ok(guard) = self.extra.read() {
+            for item in guard.iter() {
+                if item.matches_host(actual_host) {
+                    return Some(item.serialized.clone());
+                }
+            }
+        }
+        None
     }
 
     fn check(&self, request: &Request) -> Result<(), ApiError> {
         let headers = request.headers();
         let actual_host = single_header(headers, header::HOST.as_str());
-        let valid_host = actual_host.is_some_and(|host| {
-            host.eq_ignore_ascii_case(&self.authority)
-                || (self.port == 443
-                    && host
-                        .strip_suffix(":443")
-                        .is_some_and(|h| h.eq_ignore_ascii_case(&self.authority)))
-        });
-        if !valid_host || request.uri().authority().is_some() {
+        let matched_origin = actual_host.and_then(|h| self.resolve_matched_origin(h));
+        let Some(expected_origin) = matched_origin else {
+            return Err(ApiError::new(
+                StatusCode::MISDIRECTED_REQUEST,
+                "Host không khớp địa chỉ quản trị.",
+            ));
+        };
+        if request.uri().authority().is_some() {
             return Err(ApiError::new(
                 StatusCode::MISDIRECTED_REQUEST,
                 "Host không khớp địa chỉ quản trị.",
@@ -54,7 +169,7 @@ impl ManagementOrigin {
         }
         let safe_method = matches!(*request.method(), Method::GET | Method::HEAD);
         if (!safe_method || headers.contains_key(header::ORIGIN))
-            && single_header(headers, header::ORIGIN.as_str()) != Some(self.serialized.as_str())
+            && single_header(headers, header::ORIGIN.as_str()) != Some(expected_origin.as_str())
         {
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
@@ -104,4 +219,48 @@ pub async fn protect_origin(
         response.headers_mut().insert(name, HeaderValue::from_static(value));
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+
+    #[test]
+    fn tunnel_origin_binds_host_and_origin_strictly() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = ManagementOrigin::parse("https://192.168.1.50").unwrap();
+        let saved = origin
+            .set_tunnel_origin(dir.path(), Some("panel.myhome.example.com"))
+            .unwrap();
+        assert_eq!(saved, vec!["https://panel.myhome.example.com"]);
+
+        // Matching tunnel Host + Origin succeeds
+        let ok_req = Request::builder()
+            .method(Method::POST)
+            .uri("/panel/api/login")
+            .header(header::HOST, "panel.myhome.example.com")
+            .header(header::ORIGIN, "https://panel.myhome.example.com")
+            .body(Body::empty())
+            .unwrap();
+        assert!(origin.check(&ok_req).is_ok());
+
+        // Cross-origin between primary and tunnel is rejected
+        let cross_req = Request::builder()
+            .method(Method::POST)
+            .uri("/panel/api/login")
+            .header(header::HOST, "panel.myhome.example.com")
+            .header(header::ORIGIN, "https://192.168.1.50")
+            .body(Body::empty())
+            .unwrap();
+        assert!(origin.check(&cross_req).is_err());
+
+        // Persisted origins reload cleanly
+        let reloaded = ManagementOrigin::parse("https://192.168.1.50").unwrap();
+        reloaded.load_extra_origins(dir.path());
+        assert_eq!(
+            reloaded.extra_origins(),
+            vec!["https://panel.myhome.example.com"]
+        );
+    }
 }

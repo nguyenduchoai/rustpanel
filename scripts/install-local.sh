@@ -2,11 +2,11 @@
 # Install the standalone IP dashboard, or upgrade an existing local installation.
 set -euo pipefail
 umask 077
-release=v1.0.1
+release=v1.1.0
 base=$(cd -- "$(dirname -- "$0")" && pwd -P)
-ip= user=admin cert= key= bin_dir= password_stdin=0 with_backups=0
+ip= user=admin cert= key= bin_dir= password_stdin=0 generate_password=0 with_backups=0
 usage() {
-  echo 'Usage: sudo scripts/install-local.sh --ip IP [--user admin] [--cert fullchain.pem --key privkey.pem] [--bin-dir DIRECTORY] [--password-stdin] [--with-backups]'
+  echo 'Usage: sudo scripts/install-local.sh --ip IP [--user admin] [--cert fullchain.pem --key privkey.pem] [--bin-dir DIRECTORY] [--password-stdin] [--generate-password] [--with-backups]'
 }
 while (($#)); do
   case "$1" in
@@ -16,6 +16,7 @@ while (($#)); do
       case "$1" in --ip) ip=$2 ;; --user) user=$2 ;; --cert) cert=$2 ;; --key) key=$2 ;; --bin-dir) bin_dir=$2 ;; esac
       shift 2 ;;
     --password-stdin) password_stdin=1; shift ;;
+    --generate-password) generate_password=1; shift ;;
     --with-backups) with_backups=1; shift ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -88,6 +89,8 @@ fi
 if [[ -L $legacy && $(readlink -- "$legacy") != account.d/account.json ]]; then
   fail 'Đường dẫn tài khoản cũ không hợp lệ.'
 fi
+account_state=existing
+generated_pw_file="$tmp/generated.pw"
 if [[ ! -e $account ]]; then
   if [[ -L $legacy ]]; then
     fail 'Thiếu tệp tài khoản đang dùng. Hãy khôi phục từ bản sao hoặc đặt lại bằng rustpanel-password.'
@@ -99,8 +102,20 @@ if [[ ! -e $account ]]; then
     rm -- "$stage"
   else
     password_args=("$user")
-    if ((password_stdin)); then password_args+=(--stdin); fi
+    if ((password_stdin)); then
+      password_args+=(--stdin)
+      account_state=created
+    elif ((generate_password)); then
+      password_args+=(--generate --write-generated "$generated_pw_file")
+      account_state=generated
+    else
+      password_args+=(--allow-empty-generate --write-generated "$generated_pw_file")
+      account_state=created
+    fi
     /usr/local/sbin/rustpanel-password "${password_args[@]}"
+    if [[ -s $generated_pw_file ]]; then
+      account_state=generated
+    fi
   fi
 fi
 # Preserve the administrator's existing backup path and prevent stale-password fallback.
@@ -130,6 +145,33 @@ for attempt in {1..20}; do
   if systemctl is-active --quiet mpn-root && systemctl is-active --quiet rustpanel-local && [[ -S /run/mpn/root.sock ]] && \
       curl -fsSL --max-redirs 1 --proto-redir '=https' --noproxy '*' --connect-to "$host:443:$probe_host:443" \
         --cacert "$cert_file" "$origin/panel" -o "$tmp/login.html" 2>/dev/null && grep -qi 'RustPanel' "$tmp/login.html"; then
+    actual_user=$(python3 -c 'import json; print(json.load(open("/etc/rustpanel/account.d/account.json")).get("username", "admin"))' 2>/dev/null || echo "$user")
+    tls_fp=$(openssl x509 -in "$cert_file" -noout -sha256 -fingerprint 2>/dev/null | sed 's/^[^=]*=//' || true)
+    echo ""
+    echo "================================================================"
+    echo "  RustPanel đã cài đặt thành công!"
+    echo "----------------------------------------------------------------"
+    echo "  URL đăng nhập : $origin/panel"
+    echo "  Tài khoản     : $actual_user"
+    case "$account_state" in
+      generated)
+        echo "  Mật khẩu      : $(cat "$generated_pw_file")"
+        echo "  Lưu ý         : Mật khẩu ngẫu nhiên chỉ hiển thị 1 lần này — hãy lưu lại ngay."
+        rm -f -- "$generated_pw_file"
+        ;;
+      created)
+        echo "  Mật khẩu      : (mật khẩu bạn vừa nhập)"
+        ;;
+      *)
+        echo "  Mật khẩu      : (giữ nguyên mật khẩu từ bản cài trước)"
+        ;;
+    esac
+    if [[ -n $tls_fp ]]; then
+      echo "  TLS SHA-256   : $tls_fp"
+    fi
+    echo "  Đổi mật khẩu  : sudo rustpanel-password $actual_user"
+    echo "  MCP (SSH)     : ssh root@$ip rustpanel-mcp"
+    echo "================================================================"
     echo "RustPanel local: $origin/panel"
     exit 0
   fi
