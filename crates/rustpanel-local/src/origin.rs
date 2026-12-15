@@ -107,8 +107,9 @@ impl ManagementOrigin {
             } else {
                 format!("https://{}", raw.trim_end_matches('/').to_ascii_lowercase())
             };
-            let (parsed, _) = ParsedOrigin::parse(&normalized)
-                .map_err(|_| "Địa chỉ origin HTTPS của Cloudflare Tunnel không hợp lệ.".to_string())?;
+            let (parsed, _) = ParsedOrigin::parse(&normalized).map_err(|_| {
+                "Địa chỉ origin HTTPS của Cloudflare Tunnel không hợp lệ.".to_string()
+            })?;
             if parsed.serialized != self.primary.serialized {
                 next.push(parsed);
             }
@@ -199,6 +200,18 @@ pub fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> 
     values.next().is_none().then_some(value)
 }
 
+/// Sent on every panel response. The referrer policy must not be `no-referrer`: under
+/// it browsers send `Origin: null` on same-origin POSTs, which `check` rejects, so
+/// nobody could log in from a browser. `same-origin` still sends nothing cross-site.
+const SECURITY_HEADERS: [(&str, &str); 6] = [
+    ("cache-control", "no-store"),
+    ("referrer-policy", "same-origin"),
+    ("x-content-type-options", "nosniff"),
+    ("x-frame-options", "DENY"),
+    ("cross-origin-resource-policy", "same-origin"),
+    ("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
+];
+
 pub async fn protect_origin(
     State(origin): State<Arc<ManagementOrigin>>,
     request: Request,
@@ -208,15 +221,10 @@ pub async fn protect_origin(
         Ok(()) => next.run(request).await,
         Err(error) => error.into_response(),
     };
-    for (name, value) in [
-        ("cache-control", "no-store"),
-        ("referrer-policy", "no-referrer"),
-        ("x-content-type-options", "nosniff"),
-        ("x-frame-options", "DENY"),
-        ("cross-origin-resource-policy", "same-origin"),
-        ("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
-    ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+    for (name, value) in SECURITY_HEADERS {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -225,6 +233,36 @@ pub async fn protect_origin(
 mod tests {
     use super::*;
     use axum::body::Body;
+
+    #[test]
+    fn referrer_policy_keeps_the_origin_header_on_same_origin_posts() {
+        let policy = SECURITY_HEADERS
+            .iter()
+            .find(|(name, _)| *name == "referrer-policy")
+            .map(|(_, value)| *value);
+        // Policies under which browsers serialize Origin as "null" for same-origin POSTs.
+        assert!(
+            !matches!(policy, Some("no-referrer") | None),
+            "got {policy:?}"
+        );
+    }
+
+    #[test]
+    fn browser_login_with_same_origin_header_passes_the_check() {
+        let origin = ManagementOrigin::parse("https://203.0.113.10").unwrap();
+        let login = |value: &str| {
+            Request::builder()
+                .method(Method::POST)
+                .uri("/panel/api/auth/login")
+                .header(header::HOST, "203.0.113.10")
+                .header(header::ORIGIN, value)
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert!(origin.check(&login("https://203.0.113.10")).is_ok());
+        assert!(origin.check(&login("null")).is_err());
+    }
 
     #[test]
     fn tunnel_origin_binds_host_and_origin_strictly() {
