@@ -5,22 +5,283 @@
   const restore = byId("backup-restore-form"), keys = new Map();
   const when = new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "medium" });
   const labels = { queued: "Đang chờ", offline: "Chờ dịch vụ", running: "Đang xử lý", succeeded: "Hoàn tất", failed: "Thất bại", interrupted: "Cần kiểm tra" };
-  let epoch = 0, listRevision = 0, timer, busy = false, reading = false;
+  const kindLabels = { gdrive: "Google Drive", onedrive: "OneDrive", s3: "S3 / R2", rest: "REST HTTPS", local: "Cục bộ", rclone: "rclone" };
+
+  const engineStrip = byId("backup-engine-strip");
+  const installRusticBtn = byId("backup-install-rustic");
+  const installRcloneBtn = byId("backup-install-rclone");
+  const profilesBody = byId("backup-profiles-body");
+  const profilesEmpty = byId("backup-profiles-empty");
+  const pwReveal = byId("backup-pw-reveal");
+  const profileForm = byId("backup-profile-form");
+  const bpKind = byId("bp-kind");
+  const storageSection = byId("backup-storage-section");
+
+  let epoch = 0, listRevision = 0, timer, busy = false, storageBusy = false, reading = false;
   const alive = (view) => view === epoch && dialog.open && session;
   const msg = (message = "", bad = false) => notice("backup-status", message, bad);
+  const storageMsg = (message = "", bad = false) => notice("backup-storage-notice", message, bad);
   const scope = () => ({ site: site.value, profile: profile.value });
   function displayTime(value) { const t = new Date(value); return Number.isNaN(t.valueOf()) ? value : when.format(t); }
+
   function setControls() {
     const disabled = !site.value || !profile.value || busy;
     for (const id of ["backup-now", "backup-list", "backup-save-schedule"]) byId(id).disabled = disabled;
     restore.querySelector("button").disabled = disabled || !snapshots.value;
     site.disabled = busy || !site.options.length; profile.disabled = busy || !profile.options.length;
   }
+
+  function updateStorageFormFields() {
+    const kind = bpKind ? bpKind.value : "gdrive";
+    for (const k of ["gdrive", "onedrive", "s3", "local"]) {
+      const fs = byId("bp-fields-" + k);
+      if (!fs) continue;
+      const active = k === kind;
+      fs.hidden = !active;
+      fs.disabled = !active;
+    }
+    const nameInput = byId("bp-name");
+    if (nameInput && !nameInput.value) {
+      nameInput.placeholder = kind === "gdrive" ? "gdrive-main" : kind === "onedrive" ? "onedrive-main" : kind === "s3" ? "r2-offsite" : "local";
+    }
+  }
+
+  function addChip(container, labelText, tone, stateText) {
+    const chip = document.createElement("div");
+    chip.className = "status-chip";
+    const strong = document.createElement("strong");
+    strong.textContent = labelText;
+    const state = document.createElement("span");
+    state.className = "state";
+    state.dataset.tone = tone;
+    state.textContent = stateText;
+    chip.append(strong, state);
+    container.append(chip);
+  }
+
+  function renderStorage(st) {
+    if (!st || !engineStrip) return;
+    engineStrip.replaceChildren();
+    addChip(
+      engineStrip,
+      "Bộ máy rustic",
+      st.rustic_installed ? "good" : "bad",
+      st.rustic_installed ? (st.rustic_version || "Đã cài") : "Chưa cài",
+    );
+    addChip(
+      engineStrip,
+      "rclone (Google Drive / OneDrive)",
+      st.rclone_installed ? "good" : "neutral",
+      st.rclone_installed ? (st.rclone_version || "Đã cài") : "Chưa cài",
+    );
+    if (installRusticBtn) installRusticBtn.hidden = Boolean(st.rustic_installed);
+    if (installRcloneBtn) installRcloneBtn.hidden = Boolean(st.rclone_installed);
+
+    if (profilesBody) {
+      profilesBody.replaceChildren();
+      const list = Array.isArray(st.profiles) ? st.profiles : [];
+      for (const item of list) {
+        const tr = document.createElement("tr");
+        const tdName = document.createElement("td");
+        tdName.className = "mono";
+        tdName.textContent = item.name;
+
+        const tdKind = document.createElement("td");
+        const badge = document.createElement("span");
+        badge.className = "state";
+        badge.dataset.tone = (item.kind === "gdrive" || item.kind === "onedrive" || item.kind === "s3") ? "good" : "neutral";
+        badge.textContent = kindLabels[item.kind] || item.kind;
+        tdKind.append(badge);
+
+        const tdTarget = document.createElement("td");
+        tdTarget.className = "mono";
+        tdTarget.textContent = item.target || "—";
+
+        const tdAct = document.createElement("td");
+        const wrap = document.createElement("div");
+        wrap.className = "heading-actions";
+
+        const testBtn = document.createElement("button");
+        testBtn.type = "button";
+        testBtn.className = "button secondary btn-sm";
+        testBtn.textContent = "Kiểm tra";
+        testBtn.disabled = storageBusy;
+        testBtn.addEventListener("click", () => testStorageProfile(item.name, testBtn));
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "button danger btn-sm";
+        delBtn.textContent = "Gỡ";
+        delBtn.disabled = storageBusy;
+        delBtn.addEventListener("click", () => deleteStorageProfile(item.name));
+
+        wrap.append(testBtn, delBtn);
+        tdAct.append(wrap);
+        tr.append(tdName, tdKind, tdTarget, tdAct);
+        profilesBody.append(tr);
+      }
+      if (profilesEmpty) profilesEmpty.hidden = list.length > 0;
+      if (storageSection && !list.length) storageSection.open = true;
+    }
+  }
+
+  async function refreshStorage(view) {
+    if (!alive(view)) return;
+    try {
+      const st = await request("backups/storage", { active: session });
+      if (!alive(view)) return;
+      renderStorage(st);
+    } catch {}
+  }
+
+  async function installEngine(kind, btn) {
+    if (!session || storageBusy) return;
+    const view = epoch;
+    storageBusy = true;
+    btn.disabled = true;
+    storageMsg(kind === "rclone" ? "Đang tải và cài đặt rclone (Google Drive / OneDrive)…" : "Đang tải và xác minh SHA-256 cho rustic…");
+    try {
+      const res = await request("backups/storage/install-" + kind, { active: session, body: {} });
+      if (!alive(view)) return;
+      if (res.status) renderStorage(res.status);
+      storageMsg(res.message || "Đã cài đặt thành công.");
+      await refresh(view);
+    } catch (e) {
+      if (alive(view)) storageMsg(e.message, true);
+    } finally {
+      storageBusy = false;
+      btn.disabled = false;
+    }
+  }
+
+  async function testStorageProfile(name, btn) {
+    if (!session || storageBusy) return;
+    const view = epoch;
+    storageBusy = true;
+    btn.disabled = true;
+    storageMsg("Đang kiểm tra kết nối & giải mã kho " + name + "…");
+    try {
+      const res = await request("backups/storage/profiles/" + encodeURIComponent(name) + "/test", { active: session, body: {} });
+      if (!alive(view)) return;
+      storageMsg(res.message || "Kết nối kho thành công.");
+    } catch (e) {
+      if (alive(view)) storageMsg(e.message, true);
+    } finally {
+      storageBusy = false;
+      btn.disabled = false;
+    }
+  }
+
+  async function deleteStorageProfile(name) {
+    if (!session || storageBusy) return;
+    if (!window.confirm("Gỡ cấu hình kho '" + name + "' khỏi VPS?\n(Các bản sao đã đẩy lên Google Drive / OneDrive / S3 vẫn được giữ nguyên trên cloud.)")) return;
+    const view = epoch;
+    storageBusy = true;
+    storageMsg("Đang gỡ cấu hình kho " + name + "…");
+    try {
+      const res = await request("backups/storage/profiles/" + encodeURIComponent(name) + "/delete", { active: session, body: {} });
+      if (!alive(view)) return;
+      if (res.status) renderStorage(res.status);
+      storageMsg(res.message || "Đã gỡ kho sao lưu.");
+      await refresh(view);
+      document.dispatchEvent(new Event("rustpanel-backups-updated"));
+    } catch (e) {
+      if (alive(view)) storageMsg(e.message, true);
+    } finally {
+      storageBusy = false;
+    }
+  }
+
+  function buildStoragePayload() {
+    const kind = bpKind.value;
+    const name = byId("bp-name").value.trim().toLowerCase();
+    const pw = byId("bp-password").value.trim();
+    const init_repository = byId("bp-init").checked;
+    let config;
+    if (kind === "gdrive") {
+      config = {
+        kind: "gdrive",
+        folder_path: byId("bp-gd-folder").value.trim(),
+        token_json: byId("bp-gd-token").value.trim(),
+        root_folder_id: byId("bp-gd-root-id").value.trim() || null,
+        team_drive: byId("bp-gd-team-drive").value.trim() || null,
+      };
+    } else if (kind === "onedrive") {
+      config = {
+        kind: "onedrive",
+        folder_path: byId("bp-od-folder").value.trim(),
+        token_json: byId("bp-od-token").value.trim(),
+        drive_id: byId("bp-od-drive-id").value.trim() || null,
+        drive_type: byId("bp-od-drive-type").value || null,
+      };
+    } else if (kind === "s3") {
+      config = {
+        kind: "s3",
+        endpoint: byId("bp-s3-endpoint").value.trim(),
+        region: byId("bp-s3-region").value.trim(),
+        bucket: byId("bp-s3-bucket").value.trim(),
+        root: byId("bp-s3-root").value.trim() || null,
+        access_key_id: byId("bp-s3-key").value.trim(),
+        secret_access_key: byId("bp-s3-secret").value.trim(),
+      };
+    } else {
+      config = {
+        kind: "local",
+        path: byId("bp-local-path").value.trim() || null,
+      };
+    }
+    return {
+      name,
+      config,
+      encryption_password: pw || null,
+      init_repository,
+    };
+  }
+
+  profileForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!session || storageBusy) return;
+    const view = epoch;
+    const submitBtn = byId("bp-submit");
+    storageBusy = true;
+    submitBtn.disabled = true;
+    if (pwReveal) pwReveal.hidden = true;
+    storageMsg("Đang lưu cấu hình và xác minh kết nối tới kho sao lưu…");
+    try {
+      const payload = buildStoragePayload();
+      const res = await request("backups/storage/profiles", { active: session, body: payload });
+      if (!alive(view)) return;
+      if (res.status) renderStorage(res.status);
+      storageMsg(res.message || "Đã lưu kho sao lưu thành công.");
+      if (res.generated_password && pwReveal) {
+        pwReveal.textContent =
+          "KHÓA GIẢI MÃ RUSTIC (CHỈ HIỆN 1 LẦN) — Hãy lưu lại ngoài VPS để khôi phục khi mất máy:\n" +
+          "Kho: " + payload.name + " · Password: " + res.generated_password;
+        pwReveal.hidden = false;
+      }
+      byId("bp-gd-token").value = "";
+      byId("bp-od-token").value = "";
+      byId("bp-s3-secret").value = "";
+      byId("bp-password").value = "";
+      await refresh(view);
+      document.dispatchEvent(new Event("rustpanel-backups-updated"));
+    } catch (err) {
+      if (alive(view)) storageMsg(err.message, true);
+    } finally {
+      storageBusy = false;
+      submitBtn.disabled = false;
+    }
+  });
+
+  bpKind?.addEventListener("change", updateStorageFormFields);
+  installRusticBtn?.addEventListener("click", () => installEngine("rustic", installRusticBtn));
+  installRcloneBtn?.addEventListener("click", () => installEngine("rclone", installRcloneBtn));
+
   function sourceHint() {
     const selected = sites.get(site.value);
     const hint = byId("backup-source-hint");
     const hints = [];
-    if (profile.value === "local") hints.push("Kho local do trình cài tạo nằm trên VPS. Để dự phòng mất máy, chọn kho đặt ngoài VPS.");
+    if (profile.value === "local") hints.push("Kho local do trình cài tạo nằm trên VPS. Để dự phòng mất máy, hãy thêm kho Google Drive, OneDrive hoặc S3/R2 ở mục trên.");
     if (selected?.runtime === "proxy" && !selected.imported) hints.push(`Reverse proxy cần khai báo nguồn ứng dụng và PostgreSQL trong /etc/rustpanel/backup-sources/${site.value}.json trên VPS.`);
     hint.textContent = hints.join(" ");
     hint.hidden = !hint.textContent;
@@ -69,7 +330,7 @@
       choices(site, info.sites); choices(profile, info.profiles);
       const setup = [];
       if (info.profiles_error) setup.push(info.profiles_error);
-      else if (!info.profiles.length) setup.push("Chưa có kho. Tại console VPS, chạy sudo bash scripts/install-backup-engine.sh trong mã nguồn RustPanel để tạo kho cục bộ đầu tiên.");
+      else if (!info.profiles.length) setup.push("Chưa có kho sao lưu nào. Mở mục \"Quản lý kho sao lưu\" ở trên để thêm Google Drive, OneDrive, S3/R2 hoặc kho Cục bộ.");
       if (!info.sites.length) setup.push("Chưa có website phù hợp. Panel hỗ trợ website tĩnh, website đã nhập, và reverse proxy PostgreSQL đã cấu hình nguồn.");
       byId("backup-config-message").textContent = setup.join(" ");
       schedules(info.schedules); history(info.jobs); sourceHint(); setControls();
@@ -119,13 +380,20 @@
   restore.addEventListener("submit", e => { e.preventDefault(); if (snapshots.value) submitJob({ kind: "restore", snapshot: snapshots.value }); });
   byId("backup-schedule-form").addEventListener("submit", e => { e.preventDefault(); updateSchedule({ ...scope(), hour_utc: Number(byId("backup-hour").value) }); });
   byId("open-backups").addEventListener("click", () => {
-    dialog.showModal(); const view = ++epoch; msg(); refresh(view);
+    dialog.showModal();
+    const view = ++epoch;
+    updateStorageFormFields();
+    msg(); storageMsg();
+    if (pwReveal) pwReveal.hidden = true;
+    refresh(view);
+    refreshStorage(view);
     timer = setInterval(() => { if (!document.hidden) refresh(view); }, 5000);
   });
   dialog.addEventListener("close", () => {
-    epoch++; clearInterval(timer); reading = busy = false; clearSnapshots();
+    epoch++; clearInterval(timer); reading = busy = storageBusy = false; clearSnapshots();
     byId("backup-history").replaceChildren(); byId("backup-schedules").replaceChildren();
-    site.replaceChildren(); profile.replaceChildren(); msg(); setControls();
+    site.replaceChildren(); profile.replaceChildren(); msg(); storageMsg(); setControls();
+    if (pwReveal) pwReveal.hidden = true;
     if (session) document.dispatchEvent(new Event("rustpanel-backups-updated"));
   });
   document.addEventListener("rustpanel-session-changed", () => { keys.clear(); if (dialog.open) dialog.close(); });

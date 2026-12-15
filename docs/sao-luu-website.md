@@ -15,7 +15,27 @@ Nếu VPS đã chạy hai binary hỗ trợ sao lưu, chạy riêng `sudo bash s
 
 Kho `local` cùng đĩa phục vụ khôi phục một phiên bản cũ. Để khôi phục sau khi mất cả VPS, lưu snapshot ở kho độc lập và cất bản riêng của **profile, mật khẩu giải mã, thông tin truy cập kho và CA riêng**. Quản trị viên root đọc được các tệp này. Ai có thể đọc kho và giữ đủ các thông tin đó có thể khôi phục toàn bộ website.
 
-## Thêm kho ngoài VPS
+## Thêm kho Cloud ngay trên giao diện Web (Google Drive, OneDrive, S3 / Cloudflare R2)
+
+Từ **v1.3.0**, bạn không cần tạo thủ công `profile.toml` bằng SSH nữa. Vào **Website → Sao lưu** trên `/panel`:
+
+1. Nếu chưa cài bộ máy sao lưu, bấm **Cài rustic** (tự tải & kiểm tra SHA-256). Nếu dùng Google Drive hoặc OneDrive, bấm thêm **Cài rclone**.
+2. Mở mục **Quản lý kho sao lưu (Google Drive · OneDrive · S3/R2 · Cục bộ)** → chọn loại kho:
+   - **Google Drive**: Trên máy tính cá nhân (Windows/macOS/Linux đã cài [rclone](https://rclone.org/downloads/)), chạy lệnh:
+     ```sh
+     rclone authorize "drive"
+     ```
+     Đăng nhập tài khoản Google trên trình duyệt, copy đoạn JSON giữa `--->` và `<---` rồi dán vào ô **OAuth Token JSON** trên Panel.
+   - **Microsoft OneDrive**: Trên máy tính cá nhân, chạy lệnh:
+     ```sh
+     rclone authorize "onedrive"
+     ```
+     Đăng nhập tài khoản Microsoft, copy đoạn JSON kết quả dán vào Panel. RustPanel sẽ tự động nhận diện `drive_id` và loại tài khoản (Personal / Business / SharePoint).
+   - **S3 / Cloudflare R2 / Backblaze B2 / MinIO**: Nhập Endpoint HTTPS, Region, Bucket, Access Key và Secret Key.
+   - **Kho cục bộ / NAS**: Nhập đường dẫn thư mục tuyệt đối (hoặc bỏ trống để dùng `/var/backups/rustpanel/...`).
+3. Bấm **Lưu & Kết nối kho sao lưu**. RustPanel tự sinh mật khẩu mã hoá `rustic` 64 ký tự (hiển thị **1 lần duy nhất** để bạn cất giữ ngoài VPS), lưu cấu hình `rclone.conf` quyền `0600` và tự khởi tạo / xác minh kho. Toàn bộ dữ liệu web và database đều được **mã hoá đầu cuối bằng rustic trước khi đẩy lên Google Drive / OneDrive / S3**.
+
+## Thêm kho ngoài VPS (cách thủ công qua SSH)
 
 Mỗi kho có ID như `offsite`, tương ứng với `/etc/rustpanel/backups/offsite/`. Thư mục do root sở hữu với quyền `0700`. Hai tệp `profile.toml` và `password` trong đó có quyền `0600`. Làm một lần trên VPS, rồi chọn kho này trong Panel. Ví dụ sau tạo một profile **mới** và dừng nếu tên đã dùng.
 

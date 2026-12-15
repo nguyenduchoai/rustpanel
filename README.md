@@ -12,8 +12,8 @@ Cài 1 lệnh trên Debian/Ubuntu là dùng ngay độc lập, không phụ thu�
 - **Đầy đủ tính năng vận hành hằng ngày**: Quản lý Website (Static, PHP, Node.js, Python, Go, Rust, Reverse Proxy + HTTPS tự động), Quản lý Tệp an toàn, **MariaDB / PostgreSQL / MongoDB**, Docker & Compose, Cron, Tường lửa UFW / Fail2ban / WAF / ClamAV và chuyển site 1-click từ aaPanel / CyberPanel.
 - **Đưa máy tính / Mini PC ở nhà ra Internet dễ dàng**: Tích hợp sẵn **Cloudflare Tunnel** (Quick Tunnel không cần tài khoản hoặc Named Tunnel gắn tên miền riêng) — chạy web tại nhà sau NAT/CGNAT mà **không cần IP tĩnh, không cần mở port router**.
 - **AI Watchdog 24/7 canh máy hộ bạn — 0 đồng token lúc rảnh**: Lớp canh gác bằng Rust tự theo dõi tải hệ thống, log tấn công, lộ tệp `.env` / API key trong thư mục public và tình trạng website. Khi máy bình yên tốn **0 token AI**; khi có sự cố mới đánh thức AI (Claude, GPT, Gemini hoặc Ollama miễn phí), tự chặn IP tấn công, tự khởi động lại site bị treo và báo ngay qua **Telegram / Webhook**.
-- **Kết nối thẳng với Claude Code, Cursor, Codex qua MCP (37 công cụ)**: Cho AI hỗ trợ triển khai, đọc log sửa lỗi, cấu hình bảo mật mà **không cần giao quyền SSH shell tự do**, mọi thao tác ghi đều được lưu vào **AI Audit Log** và có trần giới hạn token theo tháng.
-- **An tâm với sao lưu mã hóa & khôi phục sang VPS mới**: Tích hợp sẵn công cụ sao lưu mã hóa `rustic` đặt lịch hằng ngày lên kho ngoài (S3 / R2 / máy khác) và cảnh báo ngay trên Tổng quan nếu có website nào chưa được sao lưu.
+- **Kết nối thẳng với Claude Code, Cursor, Codex qua MCP (38 công cụ)**: Cho AI hỗ trợ triển khai, đọc log sửa lỗi, cấu hình bảo mật mà **không cần giao quyền SSH shell tự do**, mọi thao tác ghi đều được lưu vào **AI Audit Log** và có trần giới hạn token theo tháng.
+- **Sao lưu mã hoá lên Google Drive, OneDrive & S3/R2 ngay trên Web**: Tích hợp sẵn `rustic` + `rclone` cài 1-click, thêm kho **Google Drive**, **Microsoft OneDrive**, **Cloudflare R2 / S3** trực tiếp trên giao diện Panel, đặt lịch hằng ngày, cảnh báo ngay trên Tổng quan nếu có site chưa sao lưu và khôi phục trọn website sang VPS mới.
 
 ## Giao diện thực tế
 
@@ -32,12 +32,17 @@ Theo dõi UFW, Fail2ban, WAF ModSecurity, kiểm tra cổng DB có bị lộ ra 
 
 ![Bảo mật và phân tích tấn công trên RustPanel](docs/images/04-security-triage.png)
 
+### Sao lưu mã hoá lên Google Drive, OneDrive & S3 / R2
+Cài `rustic` & `rclone` 1-click, kết nối Google Drive, Microsoft OneDrive hoặc Cloudflare R2 ngay trên giao diện Web; dữ liệu luôn được mã hoá đầu cuối trước khi đẩy lên cloud.
+
+![Sao lưu mã hoá Google Drive, OneDrive và S3 trên RustPanel](docs/images/05-backup-cloud.png)
+
 ## Cài đặt nhanh trong 2 phút
 
 Yêu cầu: VPS hoặc máy tính chạy **Debian / Ubuntu** (`x86_64` hoặc `aarch64`), có `git` và quyền `sudo`.
 
 ```sh
-git clone --depth 1 --branch v1.2.0 https://github.com/nguyenduchoai/rustpanel.git
+git clone --depth 1 --branch v1.3.0 https://github.com/nguyenduchoai/rustpanel.git
 cd rustpanel
 sudo ./scripts/install-local.sh --ip <IP-MAY-CHU> --user admin
 ```
@@ -66,8 +71,8 @@ claude mcp add rustpanel -- ssh root@<IP-MAY-CHU> rustpanel-mcp
 Tải phiên bản mới nhất rồi chạy lại trình cài với cùng IP — toàn bộ tài khoản, website và dữ liệu hiện có đều được giữ nguyên:
 
 ```sh
-git clone --depth 1 --branch v1.2.0 https://github.com/nguyenduchoai/rustpanel.git rustpanel-v1.2.0
-cd rustpanel-v1.2.0
+git clone --depth 1 --branch v1.3.0 https://github.com/nguyenduchoai/rustpanel.git rustpanel-v1.3.0
+cd rustpanel-v1.3.0
 sudo ./scripts/install-local.sh --ip <IP-MAY-CHU>
 ```
 

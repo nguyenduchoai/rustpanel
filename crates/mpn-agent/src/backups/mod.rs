@@ -35,6 +35,7 @@ pub(super) fn dispatch(req: &RootRequest, exec_lock: &Mutex<()>) -> RootResponse
     }
     match req {
         RootRequest::BackupTargets => response(repository::profiles()),
+        RootRequest::BackupProfile { op } => response(repository::dispatch_profile_op(op)),
         RootRequest::RecoveryCatalog { profile } => response(repository::catalog(profile)),
         RootRequest::ValidateRecoverySource { source,target } => response(repository::verify_source(source).and_then(|full_site|{
             let target_available=crate::imported_site::recovery::target_available(target,source)?;

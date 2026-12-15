@@ -63,7 +63,7 @@
     <aside id="app-sidebar" class="sidebar" aria-label="Điều hướng chính">
       <div class="sidebar-head">
         <a href="#overview" class="wordmark" id="sidebar-brand" title="Tổng quan máy chủ"><span class="brand-mark" aria-hidden="true"></span><span class="brand-text">RustPanel</span></a>
-        <span class="version-pill">v1.2.0</span>
+        <span class="version-pill">v1.3.0</span>
       </div>
       <nav id="sidebar-nav" class="sidebar-nav" aria-label="Điều hướng bảng quản trị">
         <div class="nav-group">
@@ -423,7 +423,7 @@
 
       <section id="ai-center" class="view-page module-section" aria-labelledby="ai-title" hidden>
         <div class="section-heading">
-          <div><h2 id="ai-title">Trợ lý AI &amp; MCP</h2><p class="muted">AI-First 24/7 với AI Watchdog tự gác máy 0-token, 31 thao tác an toàn 3 cấp (Claude, GPT/Ollama, Gemini) &amp; MCP Server 37 tool.</p></div>
+          <div><h2 id="ai-title">Trợ lý AI &amp; MCP</h2><p class="muted">AI-First 24/7 với AI Watchdog tự gác máy 0-token, 31 thao tác an toàn 3 cấp (Claude, GPT/Ollama, Gemini) &amp; MCP Server 38 tool.</p></div>
           <span id="ai-usage-badge" class="status-chip">0 lượt · 0 tokens</span>
         </div>
         <div class="panel-card">
@@ -586,9 +586,105 @@
     </form>
   </aside>
 
-  <dialog id="backups-dialog" aria-labelledby="backups-title">
-    <div class="dialog-heading"><h2 id="backups-title">Sao lưu website</h2><button type="button" class="close" data-close aria-label="Đóng sao lưu">×</button></div>
+  <dialog id="backups-dialog" class="dialog-wide" aria-labelledby="backups-title">
+    <div class="dialog-heading"><h2 id="backups-title">Sao lưu website &amp; Kho Cloud</h2><button type="button" class="close" data-close aria-label="Đóng sao lưu">×</button></div>
     <div class="manage-body">
+      <div class="toolbar-row">
+        <div id="backup-engine-strip" class="status-strip"></div>
+        <div class="heading-actions">
+          <button type="button" id="backup-install-rustic" class="button secondary btn-sm" hidden>Cài rustic</button>
+          <button type="button" id="backup-install-rclone" class="button secondary btn-sm" hidden>Cài rclone (Google Drive / OneDrive)</button>
+        </div>
+      </div>
+
+      <details class="field-group" id="backup-storage-section">
+        <summary><strong>Quản lý kho sao lưu (Google Drive · OneDrive · S3/R2 · Cục bộ)</strong></summary>
+        <div class="form-stack">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Tên kho</th><th>Loại</th><th>Đích lưu trữ</th><th>Thao tác</th></tr></thead>
+              <tbody id="backup-profiles-body"></tbody>
+            </table>
+          </div>
+          <p id="backup-profiles-empty" class="hint" hidden>Chưa có kho sao lưu nào. Thêm kho Google Drive, OneDrive, S3/R2 hoặc Cục bộ bên dưới.</p>
+          <div id="backup-pw-reveal" class="ai-result-creds" hidden></div>
+
+          <form id="backup-profile-form" class="form-stack">
+            <h4>Thêm / Cập nhật kho sao lưu mới</h4>
+            <div class="form-grid">
+              <label>Loại kho sao lưu
+                <select id="bp-kind">
+                  <option value="gdrive">Google Drive (qua rclone · mã hoá đầu cuối)</option>
+                  <option value="onedrive">Microsoft OneDrive (qua rclone · mã hoá đầu cuối)</option>
+                  <option value="s3">S3 / Cloudflare R2 / Backblaze B2 / MinIO</option>
+                  <option value="local">Kho cục bộ / Ổ cứng gắn ngoài (NAS)</option>
+                </select>
+              </label>
+              <label>Tên kho (ID)
+                <input id="bp-name" type="text" pattern="[a-z][a-z0-9\-]{0,31}" maxlength="32" placeholder="gdrive-main" required autocomplete="off" spellcheck="false">
+              </label>
+            </div>
+
+            <fieldset id="bp-fields-gdrive" class="field-group form-stack">
+              <legend>Cấu hình Google Drive</legend>
+              <label>Thư mục lưu trên Google Drive<input id="bp-gd-folder" type="text" value="RustPanelBackups" maxlength="160" required autocomplete="off" spellcheck="false"></label>
+              <label>OAuth Token JSON từ rclone<textarea id="bp-gd-token" rows="3" placeholder='{"access_token":"ya29...","refresh_token":"1//...","token_type":"Bearer"}' required spellcheck="false"></textarea></label>
+              <p class="hint">Trên máy tính cá nhân (đã cài rclone), chạy <code>rclone authorize "drive"</code> → đăng nhập tài khoản Google → dán đoạn JSON kết quả vào ô trên. Dữ liệu luôn được rustic mã hoá trước khi đẩy lên Drive.</p>
+              <div class="form-grid">
+                <label>Root Folder ID (tuỳ chọn)<input id="bp-gd-root-id" type="text" maxlength="128" placeholder="Để trống nếu lưu ở My Drive" autocomplete="off" spellcheck="false"></label>
+                <label>Shared / Team Drive ID (tuỳ chọn)<input id="bp-gd-team-drive" type="text" maxlength="128" placeholder="Bỏ trống nếu dùng My Drive" autocomplete="off" spellcheck="false"></label>
+              </div>
+            </fieldset>
+
+            <fieldset id="bp-fields-onedrive" class="field-group form-stack" hidden disabled>
+              <legend>Cấu hình Microsoft OneDrive</legend>
+              <label>Thư mục lưu trên OneDrive<input id="bp-od-folder" type="text" value="RustPanelBackups" maxlength="160" required autocomplete="off" spellcheck="false"></label>
+              <label>OAuth Token JSON từ rclone<textarea id="bp-od-token" rows="3" placeholder='{"access_token":"Ew...","refresh_token":"M.C...","token_type":"Bearer"}' required spellcheck="false"></textarea></label>
+              <p class="hint">Trên máy tính cá nhân, chạy <code>rclone authorize "onedrive"</code> → đăng nhập tài khoản Microsoft → dán đoạn JSON kết quả vào ô trên. RustPanel tự nhận diện Drive ID và loại tài khoản (Personal / Business).</p>
+              <div class="form-grid">
+                <label>Drive ID (bỏ trống để tự nhận diện)<input id="bp-od-drive-id" type="text" maxlength="128" placeholder="Tự động quét từ token" autocomplete="off" spellcheck="false"></label>
+                <label>Loại tài khoản (tuỳ chọn)
+                  <select id="bp-od-drive-type">
+                    <option value="">Tự động nhận diện</option>
+                    <option value="personal">OneDrive Personal</option>
+                    <option value="business">OneDrive Business</option>
+                    <option value="documentLibrary">SharePoint Document Library</option>
+                  </select>
+                </label>
+              </div>
+            </fieldset>
+
+            <fieldset id="bp-fields-s3" class="field-group form-stack" hidden disabled>
+              <legend>Cấu hình S3 / Cloudflare R2 / B2 / MinIO</legend>
+              <div class="form-grid">
+                <label>Endpoint HTTPS<input id="bp-s3-endpoint" type="url" maxlength="256" placeholder="https://&lt;account&gt;.r2.cloudflarestorage.com" required autocomplete="off" spellcheck="false"></label>
+                <label>Region<input id="bp-s3-region" type="text" value="auto" maxlength="64" required autocomplete="off" spellcheck="false"></label>
+              </div>
+              <div class="form-grid">
+                <label>Bucket<input id="bp-s3-bucket" type="text" maxlength="128" placeholder="rustpanel-backups" required autocomplete="off" spellcheck="false"></label>
+                <label>Thư mục gốc trong bucket (tuỳ chọn)<input id="bp-s3-root" type="text" maxlength="160" placeholder="sites" autocomplete="off" spellcheck="false"></label>
+              </div>
+              <div class="form-grid">
+                <label>Access Key ID<input id="bp-s3-key" type="text" maxlength="256" required autocomplete="off" spellcheck="false"></label>
+                <label>Secret Access Key<input id="bp-s3-secret" type="password" maxlength="512" required autocomplete="off"></label>
+              </div>
+            </fieldset>
+
+            <fieldset id="bp-fields-local" class="field-group form-stack" hidden disabled>
+              <legend>Cấu hình kho cục bộ / NAS</legend>
+              <label>Đường dẫn thư mục tuyệt đối (tuỳ chọn)<input id="bp-local-path" type="text" maxlength="256" placeholder="Bỏ trống để dùng /var/backups/rustpanel/..." autocomplete="off" spellcheck="false"></label>
+            </fieldset>
+
+            <label>Mật khẩu mã hoá kho rustic (bỏ trống để tự sinh mạnh 64 ký tự)
+              <input id="bp-password" type="text" maxlength="256" placeholder="Bỏ trống để tự sinh kho mới; điền mật khẩu cũ nếu kết nối lại kho đã có" autocomplete="off" spellcheck="false">
+            </label>
+            <label class="check"><input type="checkbox" id="bp-init" checked>Tự động khởi tạo / kiểm tra kết nối kho ngay sau khi lưu</label>
+            <div><button type="submit" id="bp-submit" class="button primary btn-sm">Lưu &amp; Kết nối kho sao lưu</button></div>
+          </form>
+          <p id="backup-storage-notice" class="notice" role="status" hidden></p>
+        </div>
+      </details>
+
       <p id="backup-config-message" class="hint" role="status"></p>
       <div class="form-grid"><label>Website<select id="backup-site"></select></label><label>Kho sao lưu<select id="backup-profile"></select></label></div>
       <p id="backup-source-hint" class="hint" hidden></p>

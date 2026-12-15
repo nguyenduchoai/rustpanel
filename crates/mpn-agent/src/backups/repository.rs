@@ -10,8 +10,11 @@ mod config;
 mod process;
 #[path = "repository_profile.rs"]
 mod profile;
+#[path = "profiles_mgr.rs"]
+mod profiles_mgr;
 
 pub(super) use profile::profiles;
+pub(super) use profiles_mgr::dispatch as dispatch_profile_op;
 
 const TAG: &str = "rustpanel-site";
 const FULL_SITE: &str = "rustpanel-full-site-v1";

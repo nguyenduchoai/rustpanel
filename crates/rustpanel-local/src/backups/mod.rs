@@ -210,6 +210,32 @@ impl Manager {
         }
         serde_json::from_value(result.data.ok_or_else(failed)?).map_err(|_| failed())
     }
+    async fn profile_op(
+        &self,
+        op: mpn_protocol::backup::BackupProfileOp,
+        timeout_secs: u64,
+    ) -> Result<Value> {
+        let failed = || ApiError::new(StatusCode::SERVICE_UNAVAILABLE, HELPER_ERROR);
+        let result = call_root(
+            &self.socket,
+            &RootRequest::BackupProfile { op },
+            Duration::from_secs(timeout_secs),
+        )
+        .await
+        .map_err(|_| failed())?;
+        if !result.ok {
+            let safe_msg = mpn_agent::security_triage::redact_sensitive(&result.message);
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                if safe_msg.trim().is_empty() {
+                    HELPER_ERROR.to_string()
+                } else {
+                    safe_msg
+                },
+            ));
+        }
+        Ok(result.data.unwrap_or_else(|| json!({ "ok": true })))
+    }
     async fn profiles(&self) -> Result<Vec<String>> {
         let mut list: Vec<String> = self.root_data(RootRequest::BackupTargets, 4).await?;
         if list.len() > 128 || !list.iter().all(|p| valid_profile(p)) {

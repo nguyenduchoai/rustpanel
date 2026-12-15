@@ -16,6 +16,9 @@ pub const ROOT_SOCKET_MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 pub enum RootRequest {
     Ping,
     BackupTargets,
+    BackupProfile {
+        op: crate::backup::BackupProfileOp,
+    },
     RecoveryCatalog { profile: String },
     ValidateRecoverySource {source:crate::backup::RecoverySnapshot,target:String},
     RecoverLocalSite { site: SiteConfig, source: crate::backup::RecoverySnapshot },

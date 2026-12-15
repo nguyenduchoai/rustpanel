@@ -11,15 +11,37 @@ use axum::{
 };
 use chrono::Utc;
 use mpn_protocol::{
-    backup::{valid_profile, valid_snapshot},
+    backup::{valid_profile, valid_snapshot, BackupProfileOp, BackupStorageConfig},
     BackupAction, BackupSnapshot, RootRequest,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::sync::Arc;
 
 pub(super) fn routes(manager: Arc<Manager>) -> Router {
     Router::new()
         .route("/panel/api/backups", get(overview))
+        .route("/panel/api/backups/storage", get(storage_status))
+        .route(
+            "/panel/api/backups/storage/install-rustic",
+            post(storage_install_rustic),
+        )
+        .route(
+            "/panel/api/backups/storage/install-rclone",
+            post(storage_install_rclone),
+        )
+        .route(
+            "/panel/api/backups/storage/profiles",
+            post(storage_upsert_profile),
+        )
+        .route(
+            "/panel/api/backups/storage/profiles/{name}/test",
+            post(storage_test_profile),
+        )
+        .route(
+            "/panel/api/backups/storage/profiles/{name}/delete",
+            post(storage_delete_profile),
+        )
         .route("/panel/api/backups/recovery/{profile}", get(super::recovery::catalog))
         .route("/panel/api/backups/recover", post(super::recovery::recover))
         .route(
@@ -29,6 +51,89 @@ pub(super) fn routes(manager: Arc<Manager>) -> Router {
         .route("/panel/api/backups/jobs", post(start))
         .route("/panel/api/backups/schedules", post(schedule))
         .with_state(manager)
+}
+
+async fn storage_status(State(m): State<Arc<Manager>>) -> Result<Json<Value>> {
+    Ok(Json(m.profile_op(BackupProfileOp::Status, 10).await?))
+}
+
+async fn storage_install_rustic(State(m): State<Arc<Manager>>) -> Result<Json<Value>> {
+    Ok(Json(m.profile_op(BackupProfileOp::InstallRustic, 320).await?))
+}
+
+async fn storage_install_rclone(State(m): State<Arc<Manager>>) -> Result<Json<Value>> {
+    Ok(Json(m.profile_op(BackupProfileOp::InstallRclone, 320).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpsertProfileReq {
+    name: String,
+    config: BackupStorageConfig,
+    #[serde(default)]
+    encryption_password: Option<String>,
+    #[serde(default = "default_true")]
+    init_repository: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn storage_upsert_profile(
+    State(m): State<Arc<Manager>>,
+    body: std::result::Result<Json<UpsertProfileReq>, JsonRejection>,
+) -> Result<Json<Value>> {
+    let Json(req) = body?;
+    if !valid_profile(&req.name) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Tên kho chỉ gồm 1–32 chữ thường, số và dấu gạch ngang (bắt đầu bằng chữ thường).",
+        ));
+    }
+    let data = m
+        .profile_op(
+            BackupProfileOp::UpsertProfile {
+                name: req.name,
+                config: req.config,
+                encryption_password: req.encryption_password,
+                init_repository: req.init_repository,
+            },
+            120,
+        )
+        .await?;
+    Ok(Json(data))
+}
+
+async fn storage_test_profile(
+    State(m): State<Arc<Manager>>,
+    Path(name): Path<String>,
+) -> Result<Json<Value>> {
+    if !valid_profile(&name) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Tên kho sao lưu không hợp lệ.",
+        ));
+    }
+    Ok(Json(
+        m.profile_op(BackupProfileOp::TestProfile { name }, 70).await?,
+    ))
+}
+
+async fn storage_delete_profile(
+    State(m): State<Arc<Manager>>,
+    Path(name): Path<String>,
+) -> Result<Json<Value>> {
+    if !valid_profile(&name) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Tên kho sao lưu không hợp lệ.",
+        ));
+    }
+    Ok(Json(
+        m.profile_op(BackupProfileOp::DeleteProfile { name }, 15)
+            .await?,
+    ))
 }
 
 #[derive(Serialize)]

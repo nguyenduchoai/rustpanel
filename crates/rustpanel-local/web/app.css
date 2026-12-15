@@ -251,7 +251,7 @@ input[type="checkbox"] { width: 18px; height: 18px; flex: none; accent-color: va
 .runtime-card { border: 1px solid var(--line); border-radius: 8px; padding: 14px; background: #faf9f4; display: grid; gap: 8px; align-content: space-between; }
 .runtime-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .runtime-version { font: .8rem var(--mono); color: var(--muted); overflow-wrap: anywhere; }
-.dialog-wide { width: min(760px, calc(100% - 28px)); }
+.dialog-wide { width: min(860px, calc(100% - 28px)); }
 
 .app-shell { display: grid; grid-template-columns: 244px minmax(0, 1fr); min-height: 100vh; min-height: 100dvh; transition: grid-template-columns .18s ease; }
 .app-shell.sidebar-collapsed { grid-template-columns: 74px minmax(0, 1fr); }

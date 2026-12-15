@@ -2,15 +2,51 @@ use mpn_protocol::backup::valid_profile;
 use std::io::Read;
 use std::{
     fs, io,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::Path,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
     process::Command,
 };
 
-const ENGINE: &str = "/usr/local/lib/rustpanel/rustic";
-const PROFILES: &str = "/etc/rustpanel/backups";
+pub(super) const ENGINE: &str = "/usr/local/lib/rustpanel/rustic";
+pub(super) const PROFILES: &str = "/etc/rustpanel/backups";
+const RCLONE_CACHE_DIR: &str = "/var/lib/mpn/backups/rclone-cache";
 const PRIVATE: &str = "Thư mục và tệp cấu hình sao lưu cần thuộc root với quyền truy cập riêng.";
 const BINARY: &str = "Cần cài bộ máy sao lưu rustic của RustPanel trên VPS.";
+const RCLONE_MISSING: &str =
+    "Kho Google Drive / OneDrive cần cài đặt rclone trước. Hãy bấm \"Cài rclone\" trong mục Sao lưu.";
+
+pub(super) fn find_rclone_bin() -> Option<PathBuf> {
+    for candidate in ["/usr/local/bin/rclone", "/usr/bin/rclone"] {
+        let p = Path::new(candidate);
+        let Ok(m) = fs::symlink_metadata(p) else {
+            continue;
+        };
+        if m.is_file()
+            && m.uid() == 0
+            && m.nlink() == 1
+            && m.mode() & 0o022 == 0
+            && m.mode() & 0o100 != 0
+            && p.parent().is_some_and(|parent| trusted_directories(parent).is_ok())
+        {
+            return Some(p.to_path_buf());
+        }
+    }
+    None
+}
+
+fn ensure_rclone_cache_dir() -> Result<(), String> {
+    let base = Path::new("/var/lib/mpn/backups");
+    let _ = fs::DirBuilder::new().mode(0o700).create("/var/lib/mpn");
+    let _ = fs::DirBuilder::new().mode(0o700).create(base);
+    let cache = Path::new(RCLONE_CACHE_DIR);
+    match fs::DirBuilder::new().mode(0o700).create(cache) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+            return Err("Không tạo được thư mục đệm rclone.".into())
+        }
+        _ => (),
+    }
+    private_directory(cache)
+}
 
 /// The native profile contains backend credentials. Every directory through
 /// which it is looked up must be controlled by root, including the binary's parent chain.
@@ -107,7 +143,7 @@ pub(super) fn command(name: &str) -> Result<Command, String> {
     {
         return Err(PRIVATE.into());
     }
-    super::config::validate(&dir, &content)?;
+    let validated = super::config::validate(&dir, &content)?;
     let mut c = Command::new(bin);
     c.env_clear()
         .env(
@@ -128,5 +164,14 @@ pub(super) fn command(name: &str) -> Result<Command, String> {
         .arg(profile)
         .arg("--password-file")
         .arg(dir.join("password"));
+    if validated.is_rclone {
+        if find_rclone_bin().is_none() {
+            return Err(RCLONE_MISSING.into());
+        }
+        ensure_rclone_cache_dir()?;
+        c.env("RCLONE_CONFIG", dir.join("rclone.conf"))
+            .env("XDG_CACHE_HOME", RCLONE_CACHE_DIR)
+            .env("TMPDIR", RCLONE_CACHE_DIR);
+    }
     Ok(c)
 }

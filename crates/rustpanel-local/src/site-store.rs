@@ -86,12 +86,25 @@ impl Store {
             Err(_) => return Err(invalid()),
         };
         private_file(&marker)?;
-        marker.try_lock().map_err(|_| {
-            SiteError::new(
+        let mut locked = false;
+        for attempt in 0..6 {
+            match marker.try_lock() {
+                Ok(()) => {
+                    locked = true;
+                    break;
+                }
+                Err(fs::TryLockError::WouldBlock) if attempt < 5 => {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                Err(_) => break,
+            }
+        }
+        if !locked {
+            return Err(SiteError::new(
                 503,
                 "Kho site đang được một tiến trình khác sử dụng hoặc không khóa được.",
-            )
-        })?;
+            ));
+        }
 
         let installation = if fresh {
             // Never replace an orphaned or unreadable state file with an empty registry.

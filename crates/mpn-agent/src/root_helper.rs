@@ -159,7 +159,13 @@ async fn handle_connection(
 pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
     match req {
         RootRequest::Ping => RootResponse::ok("pong"),
-        req @ (RootRequest::BackupTargets | RootRequest::RecoveryCatalog { .. } | RootRequest::ValidateRecoverySource { .. } | RootRequest::QueryBackupJob { .. } | RootRequest::BackupSnapshots { .. } | RootRequest::BackupJob { .. }) => {
+        req @ (RootRequest::BackupTargets
+        | RootRequest::BackupProfile { .. }
+        | RootRequest::RecoveryCatalog { .. }
+        | RootRequest::ValidateRecoverySource { .. }
+        | RootRequest::QueryBackupJob { .. }
+        | RootRequest::BackupSnapshots { .. }
+        | RootRequest::BackupJob { .. }) => {
             crate::backups::dispatch(&req, exec_lock)
         }
         RootRequest::DockerInspect { include_images } => {

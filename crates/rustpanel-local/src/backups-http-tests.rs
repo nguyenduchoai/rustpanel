@@ -387,3 +387,158 @@ async fn recovery_in_empty_panel_binds_snapshot_before_claim_and_requires_matchi
     assert_eq!(unknown["status"], "unknown", "{unknown}");
     helper.abort();
 }
+
+#[tokio::test]
+async fn backup_storage_endpoints_manage_gdrive_onedrive_s3_and_rclone() {
+    let (directory, app) = fixture();
+    let (cookie, csrf) = sign_in(&app, PASSWORD).await;
+    let sock = UnixListener::bind(directory.path().join("root.sock")).unwrap();
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-rustpanel-csrf", csrf.as_str()),
+    ];
+
+    let helper = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = sock.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            let req = serde_json::from_str::<RootRequest>(&line).unwrap();
+            let data = match req {
+                RootRequest::BackupProfile { op } => match op {
+                    mpn_protocol::backup::BackupProfileOp::Status => json!({
+                        "rustic_installed": true,
+                        "rustic_version": "rustic 0.12.0",
+                        "rclone_installed": true,
+                        "rclone_version": "rclone v1.68.2",
+                        "profiles": [
+                            {"name": "gdrive", "kind": "gdrive", "target": "Google Drive · RustPanelBackups"},
+                            {"name": "onedrive", "kind": "onedrive", "target": "OneDrive · RustPanelBackups"}
+                        ]
+                    }),
+                    mpn_protocol::backup::BackupProfileOp::InstallRclone => json!({
+                        "message": "Đã cài đặt rclone.",
+                        "status": {
+                            "rustic_installed": true,
+                            "rustic_version": "rustic 0.12.0",
+                            "rclone_installed": true,
+                            "rclone_version": "rclone v1.68.2",
+                            "profiles": []
+                        }
+                    }),
+                    mpn_protocol::backup::BackupProfileOp::UpsertProfile { name, .. } => json!({
+                        "message": format!("Đã lưu kho '{name}'."),
+                        "initialized": true,
+                        "generated_password": "a".repeat(64)
+                    }),
+                    mpn_protocol::backup::BackupProfileOp::TestProfile { name } => json!({
+                        "ok": true,
+                        "message": format!("Kết nối kho '{name}' thành công!")
+                    }),
+                    mpn_protocol::backup::BackupProfileOp::DeleteProfile { name } => json!({
+                        "message": format!("Đã gỡ kho '{name}'.")
+                    }),
+                    _ => json!({}),
+                },
+                _ => Value::Null,
+            };
+            let mut frame = serde_json::to_vec(&RootResponse {
+                data: Some(data),
+                ..RootResponse::ok("ok")
+            })
+            .unwrap();
+            frame.push(b'\n');
+            let _ = stream.write_all(&frame).await;
+        }
+    });
+
+    // Unauthenticated rejected
+    assert_eq!(
+        request(&app, Method::GET, "/panel/api/backups/storage", &[], None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Status lists rustic, rclone, gdrive & onedrive
+    let st = body_json(
+        request(&app, Method::GET, "/panel/api/backups/storage", &headers[..1], None).await,
+    )
+    .await;
+    assert_eq!(st["rclone_installed"], true);
+    assert_eq!(st["profiles"][0]["kind"], "gdrive");
+    assert_eq!(st["profiles"][1]["kind"], "onedrive");
+
+    // Create Google Drive profile
+    let created = body_json(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/backups/storage/profiles",
+            &headers,
+            Some(json!({
+                "name": "gdrive-main",
+                "config": {
+                    "kind": "gdrive",
+                    "token_json": "{\"access_token\":\"ya29.test\"}",
+                    "folder_path": "RustPanelBackups"
+                },
+                "init_repository": true
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(created["initialized"], true);
+    assert_eq!(created["generated_password"].as_str().unwrap().len(), 64);
+
+    // Invalid profile name rejected before touching root helper
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/backups/storage/profiles",
+            &headers,
+            Some(json!({
+                "name": "../bad",
+                "config": { "kind": "local" }
+            })),
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Test & Delete profile
+    let tested = body_json(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/backups/storage/profiles/gdrive-main/test",
+            &headers,
+            Some(json!({})),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(tested["ok"], true);
+
+    let deleted = body_json(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/backups/storage/profiles/gdrive-main/delete",
+            &headers,
+            Some(json!({})),
+        )
+        .await,
+    )
+    .await;
+    assert!(deleted["message"].as_str().unwrap().contains("gdrive-main"));
+
+    helper.abort();
+}

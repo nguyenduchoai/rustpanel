@@ -133,6 +133,11 @@ fn tool_definitions() -> Value {
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
+            "name": "backup_storage_status",
+            "description": "Inspect rustic and rclone installation status and all configured backup storage profiles (Local, S3/R2, Google Drive, OneDrive).",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
             "name": "tunnel_status",
             "description": "Inspect Cloudflare Tunnel (cloudflared) installation, service state, mode, and active public URL.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
@@ -640,6 +645,16 @@ async fn execute_tool(
         "list_cron" => rpc_root(socket, &RootRequest::Cron { op: CronOp::List }, 10).await,
         "list_runtimes" => rpc_root(socket, &RootRequest::ListRuntimes, 15).await,
         "list_backup_targets" => rpc_root(socket, &RootRequest::BackupTargets, 10).await,
+        "backup_storage_status" => {
+            rpc_root(
+                socket,
+                &RootRequest::BackupProfile {
+                    op: mpn_protocol::backup::BackupProfileOp::Status,
+                },
+                15,
+            )
+            .await
+        }
         "tunnel_status" => {
             rpc_root(
                 socket,
@@ -1242,7 +1257,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 37);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 38);
 
         let notif = handle_rpc_line(
             dir.path(),
