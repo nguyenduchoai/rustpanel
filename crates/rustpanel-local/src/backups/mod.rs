@@ -1,5 +1,6 @@
 //! Backup browser API. Only the root helper opens repositories or touches site files.
 mod http;
+mod oauth;
 mod recovery;
 mod state;
 mod store;
@@ -30,6 +31,7 @@ struct Manager {
     sites: Arc<SiteManager>,
     socket: String,
     store: Store,
+    oauth: oauth::OAuthSessions,
     remote_reads: Semaphore,
     wake: Arc<Notify>,
 }
@@ -165,6 +167,7 @@ pub(crate) fn routes_with_handle(
     let manager = Arc::new(Manager {
         socket,
         store: Store::new(sites.state_dir()),
+        oauth: oauth::OAuthSessions::default(),
         sites,
         remote_reads: Semaphore::new(2),
         wake: Default::default(),

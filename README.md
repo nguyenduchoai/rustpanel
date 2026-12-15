@@ -42,7 +42,7 @@ Cài `rustic` & `rclone` 1-click, kết nối Google Drive, Microsoft OneDrive h
 Yêu cầu: VPS hoặc máy tính chạy **Debian / Ubuntu** (`x86_64` hoặc `aarch64`), có `git` và quyền `sudo`.
 
 ```sh
-git clone --depth 1 --branch v1.4.0 https://github.com/nguyenduchoai/rustpanel.git
+git clone --depth 1 --branch v1.4.1 https://github.com/nguyenduchoai/rustpanel.git
 cd rustpanel
 sudo ./scripts/install-local.sh --ip <IP-MAY-CHU> --user admin
 ```
@@ -71,8 +71,8 @@ claude mcp add rustpanel -- ssh root@<IP-MAY-CHU> rustpanel-mcp
 Tải phiên bản mới nhất rồi chạy lại trình cài với cùng IP — toàn bộ tài khoản, website và dữ liệu hiện có đều được giữ nguyên:
 
 ```sh
-git clone --depth 1 --branch v1.4.0 https://github.com/nguyenduchoai/rustpanel.git rustpanel-v1.4.0
-cd rustpanel-v1.4.0
+git clone --depth 1 --branch v1.4.1 https://github.com/nguyenduchoai/rustpanel.git rustpanel-v1.4.1
+cd rustpanel-v1.4.1
 sudo ./scripts/install-local.sh --ip <IP-MAY-CHU>
 ```
 

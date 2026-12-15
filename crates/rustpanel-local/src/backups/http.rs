@@ -42,6 +42,14 @@ pub(super) fn routes(manager: Arc<Manager>) -> Router {
             "/panel/api/backups/storage/profiles/{name}/delete",
             post(storage_delete_profile),
         )
+        .route(
+            "/panel/api/backups/storage/oauth/start",
+            post(storage_oauth_start),
+        )
+        .route(
+            "/panel/api/backups/storage/oauth/exchange",
+            post(storage_oauth_exchange),
+        )
         .route("/panel/api/backups/recovery/{profile}", get(super::recovery::catalog))
         .route("/panel/api/backups/recover", post(super::recovery::recover))
         .route(
@@ -134,6 +142,22 @@ async fn storage_delete_profile(
         m.profile_op(BackupProfileOp::DeleteProfile { name }, 15)
             .await?,
     ))
+}
+
+async fn storage_oauth_start(
+    State(m): State<Arc<Manager>>,
+    body: std::result::Result<Json<super::oauth::StartOAuthRequest>, JsonRejection>,
+) -> Result<Json<Value>> {
+    let Json(req) = body?;
+    Ok(Json(m.oauth.start(req)?))
+}
+
+async fn storage_oauth_exchange(
+    State(m): State<Arc<Manager>>,
+    body: std::result::Result<Json<super::oauth::ExchangeOAuthRequest>, JsonRejection>,
+) -> Result<Json<Value>> {
+    let Json(req) = body?;
+    Ok(Json(m.oauth.exchange(req).await?))
 }
 
 #[derive(Serialize)]

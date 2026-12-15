@@ -63,7 +63,7 @@
     <aside id="app-sidebar" class="sidebar" aria-label="Điều hướng chính">
       <div class="sidebar-head">
         <a href="#overview" class="wordmark" id="sidebar-brand" title="Tổng quan máy chủ"><span class="brand-mark" aria-hidden="true"></span><span class="brand-text">RustPanel</span></a>
-        <span class="version-pill">v1.4.0</span>
+        <span class="version-pill">v1.4.1</span>
       </div>
       <nav id="sidebar-nav" class="sidebar-nav" aria-label="Điều hướng bảng quản trị">
         <div class="nav-group">
@@ -701,8 +701,28 @@
             <fieldset id="bp-fields-gdrive" class="field-group form-stack">
               <legend>Cấu hình Google Drive</legend>
               <label>Thư mục lưu trên Google Drive<input id="bp-gd-folder" type="text" value="RustPanelBackups" maxlength="160" required autocomplete="off" spellcheck="false"></label>
-              <label>OAuth Token JSON từ rclone<textarea id="bp-gd-token" rows="3" placeholder='{"access_token":"ya29...","refresh_token":"1//...","token_type":"Bearer"}' required spellcheck="false"></textarea></label>
-              <p class="hint">Trên máy tính cá nhân (đã cài rclone), chạy <code>rclone authorize "drive"</code> → đăng nhập tài khoản Google → dán đoạn JSON kết quả vào ô trên. Dữ liệu luôn được rustic mã hoá trước khi đẩy lên Drive.</p>
+              <div class="field-group form-stack">
+                <strong>Lấy Token tự động bằng Link cấp quyền (giống aaPanel · không cần cài rclone trên máy tính)</strong>
+                <div class="form-grid">
+                  <label>Google OAuth Client ID<input id="bp-gd-client-id" type="text" maxlength="256" placeholder="123456-xxx.apps.googleusercontent.com" autocomplete="off" spellcheck="false"></label>
+                  <label>Google OAuth Client Secret<input id="bp-gd-client-secret" type="password" maxlength="256" placeholder="GOCSPX-..." autocomplete="off"></label>
+                </div>
+                <div class="heading-actions">
+                  <button type="button" id="bp-gd-oauth-start" class="button secondary btn-sm">1. Tạo link cấp quyền Google Drive</button>
+                  <a id="bp-gd-oauth-link" class="button primary btn-sm" href="#" target="_blank" rel="noopener noreferrer" hidden>2. Mở trang đăng nhập Google →</a>
+                </div>
+                <div id="bp-gd-oauth-step2" class="form-stack" hidden>
+                  <label>3. Dán nguyên URL trình duyệt sau khi bấm Cho phép (<code>http://127.0.0.1:53682/?code=...</code>) hoặc mã code
+                    <input id="bp-gd-oauth-code" type="text" placeholder="http://127.0.0.1:53682/?state=...&code=4/0A..." autocomplete="off" spellcheck="false">
+                  </label>
+                  <div><button type="button" id="bp-gd-oauth-exchange" class="button primary btn-sm">Lấy Token tự động vào ô bên dưới</button></div>
+                </div>
+                <details class="hint">
+                  <summary>Cách tạo Google Client ID miễn phí (1 lần, 100% riêng tư không qua server trung gian)</summary>
+                  <p>1) Mở Google Cloud Console → bật <strong>Google Drive API</strong>. 2) Vào <strong>APIs &amp; Services → Credentials → Create Credentials → OAuth client ID → Desktop app</strong>. 3) Copy Client ID &amp; Client Secret dán vào trên (thêm Gmail của bạn vào Test users trong OAuth consent screen).</p>
+                </details>
+              </div>
+              <label>OAuth Token JSON (tự điền ở bước trên hoặc dán trực tiếp từ <code>rclone authorize "drive"</code>)<textarea id="bp-gd-token" rows="3" placeholder='{"access_token":"ya29...","refresh_token":"1//...","token_type":"Bearer"}' required spellcheck="false"></textarea></label>
               <div class="form-grid">
                 <label>Root Folder ID (tuỳ chọn)<input id="bp-gd-root-id" type="text" maxlength="128" placeholder="Để trống nếu lưu ở My Drive" autocomplete="off" spellcheck="false"></label>
                 <label>Shared / Team Drive ID (tuỳ chọn)<input id="bp-gd-team-drive" type="text" maxlength="128" placeholder="Bỏ trống nếu dùng My Drive" autocomplete="off" spellcheck="false"></label>
@@ -712,8 +732,28 @@
             <fieldset id="bp-fields-onedrive" class="field-group form-stack" hidden disabled>
               <legend>Cấu hình Microsoft OneDrive</legend>
               <label>Thư mục lưu trên OneDrive<input id="bp-od-folder" type="text" value="RustPanelBackups" maxlength="160" required autocomplete="off" spellcheck="false"></label>
-              <label>OAuth Token JSON từ rclone<textarea id="bp-od-token" rows="3" placeholder='{"access_token":"Ew...","refresh_token":"M.C...","token_type":"Bearer"}' required spellcheck="false"></textarea></label>
-              <p class="hint">Trên máy tính cá nhân, chạy <code>rclone authorize "onedrive"</code> → đăng nhập tài khoản Microsoft → dán đoạn JSON kết quả vào ô trên. RustPanel tự nhận diện Drive ID và loại tài khoản (Personal / Business).</p>
+              <div class="field-group form-stack">
+                <strong>Lấy Token tự động bằng Link cấp quyền (giống aaPanel · không cần cài rclone trên máy tính)</strong>
+                <div class="form-grid">
+                  <label>Microsoft Application (Client) ID<input id="bp-od-client-id" type="text" maxlength="256" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autocomplete="off" spellcheck="false"></label>
+                  <label>Client Secret (bỏ trống nếu dùng Public Client)<input id="bp-od-client-secret" type="password" maxlength="256" placeholder="Tuỳ chọn" autocomplete="off"></label>
+                </div>
+                <div class="heading-actions">
+                  <button type="button" id="bp-od-oauth-start" class="button secondary btn-sm">1. Tạo link cấp quyền OneDrive</button>
+                  <a id="bp-od-oauth-link" class="button primary btn-sm" href="#" target="_blank" rel="noopener noreferrer" hidden>2. Mở trang đăng nhập Microsoft →</a>
+                </div>
+                <div id="bp-od-oauth-step2" class="form-stack" hidden>
+                  <label>3. Dán nguyên URL trình duyệt sau khi bấm Cho phép (<code>http://127.0.0.1:53682/?code=...</code>) hoặc mã code
+                    <input id="bp-od-oauth-code" type="text" placeholder="http://127.0.0.1:53682/?code=M.C510_..." autocomplete="off" spellcheck="false">
+                  </label>
+                  <div><button type="button" id="bp-od-oauth-exchange" class="button primary btn-sm">Lấy Token tự động vào ô bên dưới</button></div>
+                </div>
+                <details class="hint">
+                  <summary>Cách tạo Microsoft App Client ID miễn phí (1 lần)</summary>
+                  <p>1) Mở Azure Portal → <strong>App registrations → New registration</strong> (chọn Accounts in any organizational directory and personal Microsoft accounts). 2) Thêm Redirect URI loại <strong>Public client/native</strong>: <code>http://127.0.0.1:53682/</code>. 3) Copy Application (client) ID dán vào trên.</p>
+                </details>
+              </div>
+              <label>OAuth Token JSON (tự điền ở bước trên hoặc dán trực tiếp từ <code>rclone authorize "onedrive"</code>)<textarea id="bp-od-token" rows="3" placeholder='{"access_token":"Ew...","refresh_token":"M.C...","token_type":"Bearer"}' required spellcheck="false"></textarea></label>
               <div class="form-grid">
                 <label>Drive ID (bỏ trống để tự nhận diện)<input id="bp-od-drive-id" type="text" maxlength="128" placeholder="Tự động quét từ token" autocomplete="off" spellcheck="false"></label>
                 <label>Loại tài khoản (tuỳ chọn)

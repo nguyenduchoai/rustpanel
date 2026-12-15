@@ -205,6 +205,8 @@
         token_json: byId("bp-gd-token").value.trim(),
         root_folder_id: byId("bp-gd-root-id").value.trim() || null,
         team_drive: byId("bp-gd-team-drive").value.trim() || null,
+        client_id: byId("bp-gd-client-id")?.value.trim() || null,
+        client_secret: byId("bp-gd-client-secret")?.value.trim() || null,
       };
     } else if (kind === "onedrive") {
       config = {
@@ -213,6 +215,8 @@
         token_json: byId("bp-od-token").value.trim(),
         drive_id: byId("bp-od-drive-id").value.trim() || null,
         drive_type: byId("bp-od-drive-type").value || null,
+        client_id: byId("bp-od-client-id")?.value.trim() || null,
+        client_secret: byId("bp-od-client-secret")?.value.trim() || null,
       };
     } else if (kind === "s3") {
       config = {
@@ -276,6 +280,80 @@
   bpKind?.addEventListener("change", updateStorageFormFields);
   installRusticBtn?.addEventListener("click", () => installEngine("rustic", installRusticBtn));
   installRcloneBtn?.addEventListener("click", () => installEngine("rclone", installRcloneBtn));
+
+  const oauthSessions = { gdrive: "", onedrive: "" };
+  async function startOAuthFlow(provider, prefix) {
+    if (!session || storageBusy) return;
+    const cid = byId("bp-" + prefix + "-client-id")?.value.trim() || "";
+    const csec = byId("bp-" + prefix + "-client-secret")?.value.trim() || "";
+    if (!cid) {
+      storageMsg("Hãy nhập OAuth Client ID trước khi tạo link cấp quyền.", true);
+      byId("bp-" + prefix + "-client-id")?.focus();
+      return;
+    }
+    const view = epoch;
+    storageBusy = true;
+    storageMsg("Đang tạo link cấp quyền OAuth PKCE…");
+    try {
+      const res = await request("backups/storage/oauth/start", {
+        active: session,
+        body: { provider, client_id: cid, client_secret: csec || null },
+      });
+      if (!alive(view)) return;
+      oauthSessions[provider] = res.session_id || "";
+      const linkEl = byId("bp-" + prefix + "-oauth-link");
+      const step2 = byId("bp-" + prefix + "-oauth-step2");
+      if (linkEl && res.auth_url) {
+        linkEl.href = res.auth_url;
+        linkEl.hidden = false;
+      }
+      if (step2) step2.hidden = false;
+      storageMsg("Đã tạo link cấp quyền. Bấm nút \"2. Mở trang đăng nhập\", cho phép truy cập rồi dán URL trả về vào ô bước 3.");
+    } catch (err) {
+      if (alive(view)) storageMsg(err.message, true);
+    } finally {
+      storageBusy = false;
+    }
+  }
+
+  async function exchangeOAuthFlow(provider, prefix) {
+    if (!session || storageBusy) return;
+    const sid = oauthSessions[provider];
+    const codeInput = byId("bp-" + prefix + "-oauth-code");
+    const code_or_url = codeInput?.value.trim() || "";
+    if (!sid) {
+      storageMsg("Hãy bấm \"1. Tạo link cấp quyền\" trước.", true);
+      return;
+    }
+    if (!code_or_url) {
+      storageMsg("Hãy dán đường dẫn trả về (http://127.0.0.1:53682/?code=...) hoặc mã code.", true);
+      codeInput?.focus();
+      return;
+    }
+    const view = epoch;
+    storageBusy = true;
+    storageMsg("Đang đổi mã cấp quyền sang OAuth Token…");
+    try {
+      const res = await request("backups/storage/oauth/exchange", {
+        active: session,
+        body: { session_id: sid, code_or_url },
+      });
+      if (!alive(view)) return;
+      oauthSessions[provider] = "";
+      byId("bp-" + prefix + "-token").value = res.token_json || "";
+      if (codeInput) codeInput.value = "";
+      storageMsg(res.message || "Đã lấy OAuth Token thành công! Bấm \"Lưu & Kết nối kho sao lưu\" để hoàn tất.");
+    } catch (err) {
+      if (alive(view)) storageMsg(err.message, true);
+    } finally {
+      storageBusy = false;
+    }
+  }
+
+  byId("bp-gd-oauth-start")?.addEventListener("click", () => startOAuthFlow("gdrive", "gd"));
+  byId("bp-gd-oauth-exchange")?.addEventListener("click", () => exchangeOAuthFlow("gdrive", "gd"));
+  byId("bp-od-oauth-start")?.addEventListener("click", () => startOAuthFlow("onedrive", "od"));
+  byId("bp-od-oauth-exchange")?.addEventListener("click", () => exchangeOAuthFlow("onedrive", "od"));
 
   function sourceHint() {
     const selected = sites.get(site.value);
