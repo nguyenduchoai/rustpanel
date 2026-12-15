@@ -551,6 +551,54 @@ pub fn execute_plan_transactional(
     execute_site_plan(plan, None, false)
 }
 
+fn seed_blank_site_index(site: &SiteConfig) -> Result<(), String> {
+    let is_php = matches!(site.runtime, RuntimeConfig::Php { .. });
+    let is_laravel = matches!(
+        &site.runtime,
+        RuntimeConfig::Php { app_preset: Some(p), .. } if p == "laravel"
+    );
+    let check_paths: &[&str] = if is_laravel {
+        &["public/index.php", "public/index.html"]
+    } else if is_php {
+        &["index.php", "index.html", "index.htm"]
+    } else {
+        &["index.html", "index.htm"]
+    };
+    for p in check_paths {
+        if crate::site_files::call(site, "read", p, "0644", &[])?.is_some() {
+            return Ok(());
+        }
+    }
+    let host = site.hostnames.first().map(String::as_str).unwrap_or(&site.name);
+    if is_laravel {
+        crate::site_files::mkdir(site, "public")?;
+    }
+    let (target, content) = if is_php {
+        let rel = if is_laravel { "public/index.php" } else { "index.php" };
+        let body = format!(
+            "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\"><title>{host}</title></head>\
+             <body style=\"font-family:system-ui,sans-serif;max-width:640px;margin:48px auto;padding:0 20px;color:#1b2a28\">\
+             <h1>Website PHP đã sẵn sàng</h1>\
+             <p>Tên miền <strong>{host}</strong> đang chạy trên RustPanel (PHP <?php echo htmlspecialchars(PHP_VERSION); ?>).</p>\
+             <p>Mở <strong>Quản lý Tệp</strong> trong RustPanel để tải lên tệp hoặc file <code>.zip</code> mã nguồn của bạn.</p>\
+             </body></html>\n"
+        );
+        (rel, body)
+    } else {
+        let body = format!(
+            "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\"><title>{host}</title></head>\
+             <body style=\"font-family:system-ui,sans-serif;max-width:640px;margin:48px auto;padding:0 20px;color:#1b2a28\">\
+             <h1>Website đã sẵn sàng</h1>\
+             <p>Tên miền <strong>{host}</strong> đang hoạt động trên RustPanel.</p>\
+             <p>Mở <strong>Quản lý Tệp</strong> trong RustPanel để tải lên tệp HTML/CSS/JS hoặc giải nén file <code>.zip</code>.</p>\
+             </body></html>\n"
+        );
+        ("index.html", body)
+    };
+    crate::site_files::call(site, "write", target, "0644", content.as_bytes())?;
+    Ok(())
+}
+
 pub(crate) fn execute_managed_site(
     site: &SiteConfig, plan: &ExecutionPlan, wordpress: bool,
     dotenv: Option<(&SiteConfig, &str, Option<&str>)>,
@@ -558,6 +606,9 @@ pub(crate) fn execute_managed_site(
     let git = plan.steps.iter().any(|s| matches!(s, PlanStep::SyncGitCodebase { .. }));
     if git && !matches!(plan.steps.last(), Some(PlanStep::RolloutComposeWeb { .. })) {
         return staged_deploy::deploy(site, wordpress, dotenv.map(|(_, value, expected)| (value, expected)));
+    }
+    if !git && matches!(site.runtime, RuntimeConfig::Static { .. } | RuntimeConfig::Php { .. }) {
+        seed_blank_site_index(site)?;
     }
     execute_site_plan(plan, dotenv, true)
 }

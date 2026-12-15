@@ -597,10 +597,17 @@ function fieldset(id, visible) {
 function configureForm() {
   const kind = byId("site-kind").value;
   const runtime = runtimes[kind];
-  fieldset("git-fields", kind !== "proxy");
+  const canBlank = kind === "static" || kind === "php";
+  const srcWrap = byId("source-mode-wrap");
+  const srcMode = byId("site-source-mode");
+  if (srcWrap) srcWrap.hidden = !canBlank;
+  const useGit = kind !== "proxy" && (!canBlank || !srcMode || srcMode.value === "git");
+  fieldset("git-fields", useGit);
   fieldset("runtime-fields", Boolean(runtime.versions));
   fieldset("port-fields", !["static", "php"].includes(kind));
   byId("static-fields").hidden = kind !== "static";
+  const phpWrap = byId("php-preset-wrap");
+  if (phpWrap) phpWrap.hidden = kind !== "php";
   byId("source-hint").textContent = runtime.source || "";
   byId("websocket-field").hidden = kind !== "proxy";
   byId("port-hint").textContent = kind === "proxy" ? "Nginx chuyển tiếp đến http://127.0.0.1 ở cổng này. Hãy khởi chạy ứng dụng trước khi tạo website." : "Chọn một cổng riêng cho ứng dụng trên VPS.";
@@ -636,7 +643,8 @@ function siteConfig() {
   if (!checked(byId("site-host"), validHost(host), "Nhập tên miền, chẳng hạn shop.example.com.")) return;
   const repo = byId("site-repo").value.trim();
   const branch = byId("site-branch").value.trim();
-  if (kind !== "proxy") {
+  const useGit = !byId("git-fields").disabled;
+  if (useGit) {
     let url;
     try { url = new URL(repo); } catch { /* Invalid URLs use the same field feedback. */ }
     const publicUrl = url?.protocol === "https:" && url.pathname.length > 1 && !url.username && !url.password && !url.search && !url.hash;
@@ -666,7 +674,7 @@ function siteConfig() {
   switch (kind) {
     case "static": runtime = { kind, spa_fallback: byId("spa").checked }; break;
     case "proxy": runtime = { kind, upstream_url: "http://127.0.0.1:" + port, pass_websocket: byId("websocket").checked }; break;
-    case "php": runtime = { kind, version, app_preset: null, extensions: [], composer_install: false, php_ini_overrides: {}, max_children: 5 }; break;
+    case "php": runtime = { kind, version, app_preset: byId("php-preset")?.value || null, extensions: [], composer_install: false, php_ini_overrides: {}, max_children: 5 }; break;
     case "node": runtime = { ...app, entry_script: entry, package_manager: "npm", build_script: null }; break;
     case "python": runtime = { ...app, runner_mode: byId("python-runner").value, app_target: entry, workers: 1, auto_install_deps: true }; break;
     case "go": runtime = { ...app, binary_name: "app", runtime_args: [], execution_mode: { mode: "build_from_source", package_path: entry, cgo_enabled: false } }; break;
@@ -677,7 +685,7 @@ function siteConfig() {
     name, system_user: user, root_dir: "/home/" + user + "/www", hostnames: [host], runtime,
     isolation: "native_systemd", ssl_mode: byId("site-ssl").value, speed_boost: false,
     waf_mode: "off", custom_vhost: null,
-    codebase: { git_repo_url: kind === "proxy" ? null : repo, git_branch: kind === "proxy" ? "main" : branch, post_deploy_script: null, current_commit: null },
+    codebase: { git_repo_url: useGit ? repo : null, git_branch: useGit ? branch : "main", post_deploy_script: null, current_commit: null },
   };
 }
 
@@ -758,6 +766,54 @@ byId("manage-files-btn")?.addEventListener("click", () => {
   const targetSite = selected;
   manageDialog.close();
   document.dispatchEvent(new CustomEvent("rustpanel-open-files", { detail: { site: targetSite } }));
+});
+
+const siteEnvDialog = byId("site-env-dialog");
+byId("manage-env-btn")?.addEventListener("click", async () => {
+  if (!selected || !session || !siteEnvDialog) return;
+  const targetSite = selected;
+  siteEnvDialog.dataset.site = targetSite;
+  byId("site-env-title").textContent = "Biến môi trường (.env) · " + targetSite;
+  byId("site-env-content").value = "";
+  byId("site-env-restart").checked = true;
+  notice("site-env-notice", "Đang tải tệp .env…");
+  siteEnvDialog.showModal();
+  try {
+    const res = await request("sites/" + encodeURIComponent(targetSite) + "/file?path=.env", { active: session });
+    byId("site-env-content").value = typeof res.content === "string" ? res.content : "";
+    notice("site-env-notice");
+  } catch (err) {
+    notice("site-env-notice", "Chưa có tệp .env — nhập nội dung bên dưới rồi bấm Lưu để tạo mới (0600).");
+  }
+});
+byId("site-env-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = siteEnvDialog?.dataset.site;
+  if (!name || !session) return;
+  const btn = byId("site-env-submit");
+  btn.disabled = true;
+  notice("site-env-notice", "Đang lưu tệp .env (0600)…");
+  try {
+    const res = await request("sites/" + encodeURIComponent(name) + "/file", {
+      active: session,
+      body: {
+        rel_path: ".env",
+        content: byId("site-env-content").value,
+        permissions: "0600",
+        restart_service: byId("site-env-restart").checked,
+      },
+    });
+    notice("site-env-notice", res.message || "Đã lưu .env thành công.");
+  } catch (err) {
+    notice("site-env-notice", err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+byId("open-backups-nav")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  byId("open-backups")?.click();
 });
 
 async function loadSiteLogs(name) {
@@ -925,6 +981,7 @@ byId("create-form").addEventListener("input", (event) => {
   if (event.target.setCustomValidity) event.target.setCustomValidity("");
 });
 byId("site-kind").addEventListener("change", configureForm);
+byId("site-source-mode")?.addEventListener("change", configureForm);
 byId("site-ssl").addEventListener("change", () => { byId("tls-hint").hidden = byId("site-ssl").value === "none"; });
 byId("site-search").addEventListener("input", () => {
   renderSites();

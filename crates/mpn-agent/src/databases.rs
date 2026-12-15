@@ -567,6 +567,72 @@ pub fn execute_database_op(op: &DatabaseOp, real: bool) -> Result<serde_json::Va
                 "message": format!("Đã đặt lại mật khẩu user MongoDB '{username}' trên '{db}'."),
             }))
         }
+        DatabaseOp::DumpDatabase {
+            engine: DatabaseEngine::Mariadb,
+            db_name,
+        } => {
+            let dump_bin = crate::security::find_binary("mariadb-dump")
+                .or_else(|| crate::security::find_binary("mysqldump"))
+                .ok_or_else(|| "Chưa tìm thấy mariadb-dump / mysqldump trên VPS.".to_string())?;
+            let out = Command::new(&dump_bin)
+                .args(["--single-transaction", "--quick", "--routines", "--triggers", db_name])
+                .output()
+                .map_err(|e| format!("Không chạy được {dump_bin}: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "Xuất SQL MariaDB lỗi: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            const MAX_DUMP: usize = 16 * 1024 * 1024;
+            if out.stdout.len() > MAX_DUMP {
+                return Err(
+                    "Bản xuất SQL vượt quá 16 MiB. Hãy dùng tính năng Sao lưu rustic cho database lớn."
+                        .into(),
+                );
+            }
+            let sql = String::from_utf8_lossy(&out.stdout).into_owned();
+            Ok(serde_json::json!({
+                "filename": format!("{db_name}.sql"),
+                "size_bytes": sql.len(),
+                "sql": sql,
+            }))
+        }
+        DatabaseOp::DumpDatabase {
+            engine: DatabaseEngine::Postgres,
+            db_name,
+        } => {
+            if crate::security::find_binary("pg_dump").is_none() {
+                return Err("Chưa tìm thấy pg_dump trên VPS.".into());
+            }
+            let out = Command::new("runuser")
+                .args(["-u", "postgres", "--", "pg_dump", "--no-owner", "--no-privileges", db_name])
+                .output()
+                .map_err(|e| format!("Không chạy được pg_dump: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "Xuất SQL PostgreSQL lỗi: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            const MAX_DUMP: usize = 16 * 1024 * 1024;
+            if out.stdout.len() > MAX_DUMP {
+                return Err(
+                    "Bản xuất SQL vượt quá 16 MiB. Hãy dùng tính năng Sao lưu rustic cho database lớn."
+                        .into(),
+                );
+            }
+            let sql = String::from_utf8_lossy(&out.stdout).into_owned();
+            Ok(serde_json::json!({
+                "filename": format!("{db_name}.sql"),
+                "size_bytes": sql.len(),
+                "sql": sql,
+            }))
+        }
+        DatabaseOp::DumpDatabase {
+            engine: DatabaseEngine::Mongodb,
+            ..
+        } => Err("Xuất tệp .sql hiện hỗ trợ MariaDB / MySQL và PostgreSQL.".into()),
     }
 }
 

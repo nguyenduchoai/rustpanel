@@ -9,7 +9,7 @@ Cài 1 lệnh trên Debian/Ubuntu là dùng ngay độc lập, không phụ thu�
 ## RustPanel giúp bạn giải quyết điều gì?
 
 - **Tiết kiệm tối đa tài nguyên VPS**: Viết bằng Rust nên phần panel chỉ tốn khoảng **12 MB RAM**, chạy mượt ngay cả trên VPS giá rẻ 512 MB – 1 GB RAM để nhường bộ nhớ cho website và cơ sở dữ liệu của bạn.
-- **Đầy đủ tính năng vận hành hằng ngày**: Quản lý Website (Static, PHP, Node.js, Python, Go, Rust, Reverse Proxy + HTTPS tự động), Quản lý Tệp an toàn, **MariaDB / PostgreSQL / MongoDB**, Docker & Compose, Cron, Tường lửa UFW / Fail2ban / WAF / ClamAV và chuyển site 1-click từ aaPanel / CyberPanel.
+- **Đầy đủ tính năng vận hành hằng ngày (quen tay như aaPanel)**: Tạo website **Upload / ZIP không cần Git** hoặc từ Git (Static, PHP/WordPress/Laravel, Node.js, Python, Go, Rust, Reverse Proxy + HTTPS), **Quản lý Tệp** có Upload/Giải nén `.zip`/Tạo thư mục/Đổi tên/Tải xuống, chỉnh `.env` 1-click, **MariaDB / PostgreSQL / MongoDB** (kèm tải dump `.sql`), điều khiển dịch vụ Start/Stop/Restart/Log 1-click, Docker & Compose, Cron, bảng Luật Tường lửa & Fail2ban, và chuyển site 1-click từ aaPanel / CyberPanel.
 - **Đưa máy tính / Mini PC ở nhà ra Internet dễ dàng**: Tích hợp sẵn **Cloudflare Tunnel** (Quick Tunnel không cần tài khoản hoặc Named Tunnel gắn tên miền riêng) — chạy web tại nhà sau NAT/CGNAT mà **không cần IP tĩnh, không cần mở port router**.
 - **AI Watchdog 24/7 canh máy hộ bạn — 0 đồng token lúc rảnh**: Lớp canh gác bằng Rust tự theo dõi tải hệ thống, log tấn công, lộ tệp `.env` / API key trong thư mục public và tình trạng website. Khi máy bình yên tốn **0 token AI**; khi có sự cố mới đánh thức AI (Claude, GPT, Gemini hoặc Ollama miễn phí), tự chặn IP tấn công, tự khởi động lại site bị treo và báo ngay qua **Telegram / Webhook**.
 - **Kết nối thẳng với Claude Code, Cursor, Codex qua MCP (38 công cụ)**: Cho AI hỗ trợ triển khai, đọc log sửa lỗi, cấu hình bảo mật mà **không cần giao quyền SSH shell tự do**, mọi thao tác ghi đều được lưu vào **AI Audit Log** và có trần giới hạn token theo tháng.
@@ -42,7 +42,7 @@ Cài `rustic` & `rclone` 1-click, kết nối Google Drive, Microsoft OneDrive h
 Yêu cầu: VPS hoặc máy tính chạy **Debian / Ubuntu** (`x86_64` hoặc `aarch64`), có `git` và quyền `sudo`.
 
 ```sh
-git clone --depth 1 --branch v1.3.1 https://github.com/nguyenduchoai/rustpanel.git
+git clone --depth 1 --branch v1.4.0 https://github.com/nguyenduchoai/rustpanel.git
 cd rustpanel
 sudo ./scripts/install-local.sh --ip <IP-MAY-CHU> --user admin
 ```
@@ -71,8 +71,8 @@ claude mcp add rustpanel -- ssh root@<IP-MAY-CHU> rustpanel-mcp
 Tải phiên bản mới nhất rồi chạy lại trình cài với cùng IP — toàn bộ tài khoản, website và dữ liệu hiện có đều được giữ nguyên:
 
 ```sh
-git clone --depth 1 --branch v1.3.1 https://github.com/nguyenduchoai/rustpanel.git rustpanel-v1.3.1
-cd rustpanel-v1.3.1
+git clone --depth 1 --branch v1.4.0 https://github.com/nguyenduchoai/rustpanel.git rustpanel-v1.4.0
+cd rustpanel-v1.4.0
 sudo ./scripts/install-local.sh --ip <IP-MAY-CHU>
 ```
 

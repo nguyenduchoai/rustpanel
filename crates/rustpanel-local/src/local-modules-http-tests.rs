@@ -311,6 +311,16 @@ async fn local_modules_enforce_auth_validation_and_dispatch_over_root_socket() {
                         assert!(matches!(db_name.as_str(), "shop_db" | "app_mongo"));
                         RootResponse::ok("Deleted DB")
                     }
+                    DatabaseOp::DumpDatabase { db_name, .. } => RootResponse {
+                        ok: true,
+                        message: "ok".into(),
+                        logs: vec![],
+                        data: Some(json!({
+                            "filename": format!("{db_name}.sql"),
+                            "size_bytes": 18,
+                            "sql": "-- rustpanel dump\n"
+                        })),
+                    },
                 },
                 RootRequest::Cron { op } => match op {
                     CronOp::List => RootResponse {

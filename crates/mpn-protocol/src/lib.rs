@@ -34,7 +34,9 @@ pub use fm::{
 };
 pub use migration::ImportManifest;
 pub use plan::{ExecutionPlan, PlanStep};
-pub use root::{RootRequest, RootResponse, SiteLogKind, ROOT_SOCKET_MAX_REQUEST_BYTES};
+pub use root::{
+    HostServiceAction, RootRequest, RootResponse, SiteLogKind, ROOT_SOCKET_MAX_REQUEST_BYTES,
+};
 pub use security::{
     FirewallProto, MalwareScanScope, MalwareScanSummary, SecurityOp, SecurityOpError,
     SecurityPosture,

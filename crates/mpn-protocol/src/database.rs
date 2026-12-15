@@ -63,6 +63,10 @@ pub enum DatabaseOp {
         #[serde(default)]
         db_name: Option<String>,
     },
+    DumpDatabase {
+        engine: DatabaseEngine,
+        db_name: String,
+    },
 }
 
 pub fn is_valid_db_identifier(s: &str) -> bool {
@@ -171,6 +175,15 @@ impl DatabaseOp {
                         "Mật khẩu DB phải dài 12–128 ký tự ASCII in được, không chứa khoảng trắng hay ký tự điều khiển."
                             .into(),
                     );
+                }
+                Ok(())
+            }
+            DatabaseOp::DumpDatabase { engine, db_name } => {
+                if !is_valid_db_identifier(db_name) {
+                    return Err("Tên database không hợp lệ hoặc thuộc cơ sở dữ liệu hệ thống.".into());
+                }
+                if *engine == DatabaseEngine::Mongodb {
+                    return Err("Xuất tệp .sql hiện hỗ trợ MariaDB / MySQL và PostgreSQL.".into());
                 }
                 Ok(())
             }

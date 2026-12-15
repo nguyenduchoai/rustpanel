@@ -32,7 +32,8 @@ fn validated_site_uses_canonical_identity_and_a_credential_free_source() {
         spa_fallback: false,
     };
     s.codebase.git_branch = "main".into();
-    assert!(local_site::validate(&s).is_err());
+    // Static & PHP allow blank/upload sites without a Git repository
+    assert!(local_site::validate(&s).is_ok());
     for source in [
         "https://user:password@example.com/org/web.git",
         "http://example.com/org/web.git",
@@ -65,6 +66,10 @@ fn validated_site_uses_canonical_identity_and_a_credential_free_source() {
         memory_mb: 256,
         env_vars: Default::default(),
     };
+    // Compiled/managed app runtimes still require a Git repository
+    let mut node_no_git = s.clone();
+    node_no_git.codebase.git_repo_url = None;
+    assert!(local_site::validate(&node_no_git).is_err());
     assert!(local_site::validate(&s).is_ok());
     if let RuntimeConfig::Node { env_vars, .. } = &mut s.runtime {
         env_vars.insert("PASSWORD".into(), "private-example".into());

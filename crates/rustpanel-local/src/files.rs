@@ -3,7 +3,8 @@
 use crate::{http_error::ApiError, root_rpc, sites::SiteManager};
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Path, Query, State},
-    http::StatusCode,
+    http::{header, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -54,10 +55,48 @@ struct DeleteFileRequest {
     rel_path: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MkdirRequest {
+    rel_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameRequest {
+    from_path: String,
+    to_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadRequest {
+    rel_path: String,
+    content_base64: String,
+    #[serde(default = "default_mode")]
+    permissions: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtractZipRequest {
+    rel_path: String,
+    #[serde(default)]
+    dest_dir: String,
+}
+
 pub(crate) fn routes(sites: Arc<SiteManager>, root_socket: String) -> Router {
     let state = Arc::new(FilesState { sites, root_socket });
     Router::new()
         .route("/panel/api/sites/{name}/files", get(list_files))
+        .route("/panel/api/sites/{name}/files/mkdir", post(mkdir_dir))
+        .route("/panel/api/sites/{name}/files/rename", post(rename_entry))
+        .route(
+            "/panel/api/sites/{name}/files/upload",
+            post(upload_file).layer(DefaultBodyLimit::max(36 * 1024 * 1024)),
+        )
+        .route("/panel/api/sites/{name}/files/extract", post(extract_zip))
+        .route("/panel/api/sites/{name}/files/download", get(download_file))
         .route(
             "/panel/api/sites/{name}/file",
             get(read_file)
@@ -203,4 +242,189 @@ async fn delete_file(
         "message": reply.message,
         "rel_path": rel_path,
     })))
+}
+
+async fn mkdir_dir(
+    State(state): State<Arc<FilesState>>,
+    Path(name): Path<String>,
+    body: Result<Json<MkdirRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(req) = body?;
+    let rel_path = req.rel_path.trim().trim_matches('/').to_string();
+    if !is_safe_site_relative_file_path(&rel_path) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Tên thư mục không hợp lệ.",
+        ));
+    }
+    let (owner_id, site) = state.sites.site_config(&name)?;
+    let reply = root_rpc::call(
+        &state.root_socket,
+        &RootRequest::MkdirSiteDir {
+            site,
+            rel_path: rel_path.clone(),
+            owner_id: Some(owner_id),
+        },
+        15,
+    )
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "message": reply.message,
+        "rel_path": rel_path,
+    })))
+}
+
+async fn rename_entry(
+    State(state): State<Arc<FilesState>>,
+    Path(name): Path<String>,
+    body: Result<Json<RenameRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(req) = body?;
+    let from_path = req.from_path.trim().trim_matches('/').to_string();
+    let to_path = req.to_path.trim().trim_matches('/').to_string();
+    if !is_safe_site_relative_file_path(&from_path) || !is_safe_site_relative_file_path(&to_path) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Đường dẫn nguồn hoặc đích không hợp lệ.",
+        ));
+    }
+    let (owner_id, site) = state.sites.site_config(&name)?;
+    let reply = root_rpc::call(
+        &state.root_socket,
+        &RootRequest::RenameSiteEntry {
+            site,
+            from_path: from_path.clone(),
+            to_path: to_path.clone(),
+            owner_id: Some(owner_id),
+        },
+        20,
+    )
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "message": reply.message,
+        "from_path": from_path,
+        "to_path": to_path,
+    })))
+}
+
+async fn upload_file(
+    State(state): State<Arc<FilesState>>,
+    Path(name): Path<String>,
+    body: Result<Json<UploadRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(req) = body?;
+    let rel_path = req.rel_path.trim().trim_matches('/').to_string();
+    if !is_safe_site_relative_file_path(&rel_path) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Đường dẫn tệp tải lên không hợp lệ.",
+        ));
+    }
+    let permissions = site_file_permissions(&rel_path, req.permissions.trim())
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "Quyền tệp không hợp lệ."))?
+        .to_string();
+    let (owner_id, site) = state.sites.site_config(&name)?;
+    let reply = root_rpc::call(
+        &state.root_socket,
+        &RootRequest::UploadSiteFile {
+            site,
+            rel_path: rel_path.clone(),
+            content_base64: req.content_base64,
+            permissions,
+            owner_id: Some(owner_id),
+        },
+        60,
+    )
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "message": reply.message,
+        "rel_path": rel_path,
+        "data": reply.data,
+    })))
+}
+
+async fn extract_zip(
+    State(state): State<Arc<FilesState>>,
+    Path(name): Path<String>,
+    body: Result<Json<ExtractZipRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(req) = body?;
+    let rel_path = req.rel_path.trim().trim_matches('/').to_string();
+    let dest_dir = req.dest_dir.trim().trim_matches('/').to_string();
+    if !is_safe_site_relative_file_path(&rel_path) || !is_safe_site_relative_dir(&dest_dir) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Đường dẫn tệp ZIP hoặc thư mục đích không hợp lệ.",
+        ));
+    }
+    let (owner_id, site) = state.sites.site_config(&name)?;
+    let reply = root_rpc::call(
+        &state.root_socket,
+        &RootRequest::ExtractSiteZip {
+            site,
+            rel_path,
+            dest_dir,
+            owner_id: Some(owner_id),
+        },
+        120,
+    )
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "message": reply.message,
+        "data": reply.data,
+    })))
+}
+
+async fn download_file(
+    State(state): State<Arc<FilesState>>,
+    Path(name): Path<String>,
+    Query(query): Query<FileQuery>,
+) -> Result<Response, ApiError> {
+    let rel_path = query.path.trim().trim_matches('/').to_string();
+    if !is_safe_site_relative_file_path(&rel_path) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Đường dẫn tệp không hợp lệ.",
+        ));
+    }
+    let (owner_id, site) = state.sites.site_config(&name)?;
+    let data = root_rpc::call_data(
+        &state.root_socket,
+        &RootRequest::DownloadSiteFile {
+            site,
+            rel_path: rel_path.clone(),
+            owner_id: Some(owner_id),
+        },
+        60,
+    )
+    .await?;
+    let b64 = data["content_base64"]
+        .as_str()
+        .ok_or_else(ApiError::internal)?;
+    let bytes = mpn_agent::site_files::decode_base64(b64).map_err(|_| ApiError::internal())?;
+    let filename = rel_path
+        .rsplit('/')
+        .next()
+        .unwrap_or("download.bin")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect::<String>();
+    let safe_name = if filename.is_empty() {
+        "download.bin".to_string()
+    } else {
+        filename
+    };
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(val) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\"")) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, val);
+    }
+    Ok(resp)
 }

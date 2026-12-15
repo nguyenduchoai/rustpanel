@@ -8,7 +8,7 @@ use axum::{
     Json, Router,
 };
 use mpn_agent::runtime_installer::validate_runtime_label;
-use mpn_protocol::RootRequest;
+use mpn_protocol::{HostServiceAction, RootRequest};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -19,11 +19,19 @@ struct InstallRuntimeRequest {
     runtime_label: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlServiceRequest {
+    unit: String,
+    action: HostServiceAction,
+}
+
 pub(crate) fn routes(root_socket: String) -> Router {
     let socket = Arc::new(root_socket);
     Router::new()
         .route("/panel/api/runtimes", get(list_runtimes))
         .route("/panel/api/runtimes/install", post(install_runtime))
+        .route("/panel/api/runtimes/service", post(control_service))
         .with_state(socket)
 }
 
@@ -51,4 +59,22 @@ async fn install_runtime(
         "ok": true,
         "message": reply.message,
     })))
+}
+
+async fn control_service(
+    State(socket): State<Arc<String>>,
+    body: Result<Json<ControlServiceRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(req) = body?;
+    let unit = req.unit.trim().to_string();
+    let data = root_rpc::call_data(
+        &socket,
+        &RootRequest::ControlHostService {
+            unit,
+            action: req.action,
+        },
+        30,
+    )
+    .await?;
+    Ok(Json(data))
 }

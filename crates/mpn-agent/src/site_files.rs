@@ -32,7 +32,7 @@ fn open(dir: &File, part: &CString, flags: i32, mode: u32) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-fn read_regular(dir: &File, part: &CString) -> io::Result<Option<Vec<u8>>> {
+fn read_regular_bounded(dir: &File, part: &CString, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
     let f = match open(
         dir,
         part,
@@ -46,11 +46,15 @@ fn read_regular(dir: &File, part: &CString) -> io::Result<Option<Vec<u8>>> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut bytes = Vec::new();
-    f.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > 2 * 1024 * 1024 {
+    f.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(Some(bytes))
+}
+
+fn read_regular(dir: &File, part: &CString) -> io::Result<Option<Vec<u8>>> {
+    read_regular_bounded(dir, part, 2 * 1024 * 1024)
 }
 
 struct DirStream(*mut libc::DIR);
@@ -254,10 +258,29 @@ pub fn worker(args: &[String]) -> io::Result<()> {
                 };
                 io::stdout().lock().write_all(&bytes)
             }
+            "download" => {
+                let Some(bytes) = read_regular_bounded(&dir, &part, 16 * 1024 * 1024)? else {
+                    std::process::exit(44);
+                };
+                io::stdout().lock().write_all(&bytes)
+            }
+            "mkdir" => {
+                match syscall(unsafe { libc::mkdirat(dir.as_raw_fd(), part.as_ptr(), 0o755) }) {
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        let _ = open(&dir, &part, DIR, 0)?;
+                        Ok(())
+                    }
+                    r => r.and_then(|_| dir.sync_all()),
+                }
+            }
             "delete" => {
                 check_expected(&dir, &part, args.get(4))?;
                 match syscall(unsafe { libc::unlinkat(dir.as_raw_fd(), part.as_ptr(), 0) }) {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Err(e) if e.kind() == io::ErrorKind::IsADirectory || e.raw_os_error() == Some(libc::EISDIR) || e.raw_os_error() == Some(libc::EPERM) => {
+                        syscall(unsafe { libc::unlinkat(dir.as_raw_fd(), part.as_ptr(), libc::AT_REMOVEDIR) })
+                            .and_then(|_| dir.sync_all())
+                    }
                     r => r.and_then(|_| dir.sync_all()),
                 }
             }
@@ -306,6 +329,244 @@ pub(crate) fn read(site: &SiteConfig, rel_path: &str) -> Result<Option<Vec<u8>>,
     call(site, "read", rel_path, "0600", &[])
 }
 
+pub(crate) fn mkdir(site: &SiteConfig, rel_path: &str) -> Result<(), String> {
+    if !mpn_protocol::is_safe_site_relative_file_path(rel_path) {
+        return Err("Đường dẫn thư mục không hợp lệ.".into());
+    }
+    call(site, "mkdir", rel_path, "0755", &[])?;
+    Ok(())
+}
+
+pub(crate) fn download(site: &SiteConfig, rel_path: &str) -> Result<Vec<u8>, String> {
+    if !mpn_protocol::is_safe_site_relative_file_path(rel_path) {
+        return Err("Đường dẫn tệp không hợp lệ.".into());
+    }
+    let out = call(site, "download", rel_path, "0600", &[])?
+        .ok_or_else(|| "Không tìm thấy tệp hoặc tệp vượt quá 16 MiB.".to_string())?;
+    Ok(out)
+}
+
+pub(crate) fn upload_bytes(
+    site: &SiteConfig,
+    rel_path: &str,
+    mode: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    if !mpn_protocol::is_safe_site_relative_file_path(rel_path) {
+        return Err("Đường dẫn tệp không hợp lệ.".into());
+    }
+    if bytes.len() > 24 * 1024 * 1024 {
+        return Err("Tệp tải lên vượt quá giới hạn 24 MiB.".into());
+    }
+    let effective_mode = if rel_path == ".env" || rel_path.ends_with("/.env") {
+        "0600"
+    } else if matches!(mode, "0644" | "0640" | "0600" | "0755") {
+        mode
+    } else {
+        "0644"
+    };
+    call(site, "write", rel_path, effective_mode, bytes)?;
+    Ok(())
+}
+
+/// Rename/move a file or directory safely inside the site's active webroot as the site user.
+pub(crate) fn rename_entry(site: &SiteConfig, from_path: &str, to_path: &str) -> Result<(), String> {
+    if !mpn_protocol::is_safe_site_relative_file_path(from_path)
+        || !mpn_protocol::is_safe_site_relative_file_path(to_path)
+    {
+        return Err("Đường dẫn nguồn hoặc đích không hợp lệ.".into());
+    }
+    let (root, from_rel) = crate::release_source::file_location(Path::new(&site.root_dir), from_path)?;
+    let (root2, to_rel) = crate::release_source::file_location(Path::new(&site.root_dir), to_path)?;
+    if root != root2 {
+        return Err("Không hỗ trợ đổi tên sang thư mục gốc khác.".into());
+    }
+    const PY_RENAME: &str = r#"
+import os, sys
+root = os.path.realpath(sys.argv[1])
+src = os.path.normpath(os.path.join(root, sys.argv[2]))
+dst = os.path.normpath(os.path.join(root, sys.argv[3]))
+if not (src.startswith(root + os.sep) and dst.startswith(root + os.sep)):
+    sys.exit("Path escapes site root")
+if os.path.islink(src) or os.path.islink(dst):
+    sys.exit("Symlinks are forbidden")
+if not os.path.exists(src):
+    sys.exit("Nguồn không tồn tại")
+if os.path.exists(dst):
+    sys.exit("Đích đã tồn tại")
+os.makedirs(os.path.dirname(dst), exist_ok=True)
+os.rename(src, dst)
+"#;
+    let out = Command::new("runuser")
+        .args(["-u", &site.system_user, "--", "python3", "-c", PY_RENAME])
+        .arg(&root)
+        .args([&from_rel, &to_rel])
+        .output()
+        .map_err(|e| format!("Không chạy được thao tác đổi tên: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Đổi tên thất bại: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+/// Safely extract a `.zip` archive inside the site's active webroot as the site user,
+/// preventing Zip-Slip (`..`, absolute paths), symlinks, and zip-bombs (>5000 files or >256 MiB).
+pub(crate) fn extract_zip(
+    site: &SiteConfig,
+    rel_path: &str,
+    dest_dir: &str,
+) -> Result<usize, String> {
+    if !mpn_protocol::is_safe_site_relative_file_path(rel_path) {
+        return Err("Đường dẫn tệp ZIP không hợp lệ.".into());
+    }
+    if !mpn_protocol::is_safe_site_relative_dir(dest_dir) {
+        return Err("Thư mục đích giải nén không hợp lệ.".into());
+    }
+    let (root, zip_rel) = crate::release_source::file_location(Path::new(&site.root_dir), rel_path)?;
+    const PY_UNZIP: &str = r#"
+import os, stat, sys, zipfile
+root = os.path.realpath(sys.argv[1])
+zpath = os.path.normpath(os.path.join(root, sys.argv[2]))
+dest_sub = sys.argv[3].strip("/")
+dest = root if not dest_sub else os.path.normpath(os.path.join(root, dest_sub))
+if not zpath.startswith(root + os.sep) or os.path.islink(zpath) or not os.path.isfile(zpath):
+    sys.exit("Không tìm thấy tệp ZIP hợp lệ.")
+if dest != root and not dest.startswith(root + os.sep):
+    sys.exit("Thư mục đích vượt ngoài phạm vi website.")
+os.makedirs(dest, exist_ok=True)
+MAX_FILES = 5000
+MAX_BYTES = 256 * 1024 * 1024
+total_bytes = 0
+count = 0
+with zipfile.ZipFile(zpath, "r") as zf:
+    infos = zf.infolist()
+    if len(infos) > MAX_FILES:
+        sys.exit(f"Tệp ZIP chứa quá nhiều mục (tối đa {MAX_FILES}).")
+    for info in infos:
+        name = info.filename
+        if not name or name.startswith("/") or "\\" in name:
+            sys.exit("Phát hiện đường dẫn nguy hiểm trong ZIP.")
+        parts = [p for p in name.split("/") if p]
+        if any(p in ("..", ".") for p in parts) or (parts and parts[0] == ".git"):
+            sys.exit("Phát hiện đường dẫn vượt cấp hoặc .git trong ZIP.")
+        mode = (info.external_attr >> 16) & 0o170000
+        if mode == stat.S_IFLNK:
+            sys.exit("Không cho phép symlink bên trong tệp ZIP.")
+        target = os.path.normpath(os.path.join(dest, *parts))
+        if target != dest and not target.startswith(dest + os.sep):
+            sys.exit("Phát hiện Zip-Slip.")
+        if info.is_dir():
+            os.makedirs(target, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with zf.open(info, "r") as src, open(target, "wb") as out:
+            while True:
+                chunk = src.read(65536)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > MAX_BYTES:
+                    sys.exit("Tổng dung lượng giải nén vượt quá 256 MiB.")
+                out.write(chunk)
+        if os.path.basename(target) == ".env":
+            os.chmod(target, 0o600)
+        else:
+            os.chmod(target, 0o644)
+        count += 1
+print(count)
+"#;
+    let out = Command::new("runuser")
+        .args(["-u", &site.system_user, "--", "python3", "-c", PY_UNZIP])
+        .arg(&root)
+        .args([&zip_rel, dest_dir])
+        .output()
+        .map_err(|e| format!("Không chạy được giải nén ZIP: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Giải nén ZIP thất bại: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let count = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<usize>()
+        .unwrap_or(0);
+    Ok(count)
+}
+
+pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    const TABLE: [i8; 256] = {
+        let mut t = [-1i8; 256];
+        let mut i = 0;
+        while i < 26 {
+            t[(b'A' + i) as usize] = i as i8;
+            t[(b'a' + i) as usize] = (i + 26) as i8;
+            i += 1;
+        }
+        let mut d = 0;
+        while d < 10 {
+            t[(b'0' + d) as usize] = (d + 52) as i8;
+            d += 1;
+        }
+        t[b'+' as usize] = 62;
+        t[b'/' as usize] = 63;
+        t
+    };
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.len() % 4 != 0 {
+        return Err("Dữ liệu base64 không hợp lệ.".into());
+    }
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.chunks_exact(4) {
+        let mut vals = [0u8; 4];
+        let mut pad = 0;
+        for (idx, &b) in chunk.iter().enumerate() {
+            if b == b'=' {
+                if idx < 2 {
+                    return Err("Dữ liệu base64 bị lỗi đệm.".into());
+                }
+                pad += 1;
+            } else {
+                if pad > 0 {
+                    return Err("Dữ liệu base64 không hợp lệ.".into());
+                }
+                let v = TABLE[b as usize];
+                if v < 0 {
+                    return Err("Dữ liệu base64 chứa ký tự không hợp lệ.".into());
+                }
+                vals[idx] = v as u8;
+            }
+        }
+        out.push((vals[0] << 2) | (vals[1] >> 4));
+        if pad < 2 {
+            out.push((vals[1] << 4) | (vals[2] >> 2));
+        }
+        if pad < 1 {
+            out.push((vals[2] << 6) | vals[3]);
+        }
+    }
+    Ok(out)
+}
+
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHA[((n >> 18) & 63) as usize] as char);
+        out.push(ALPHA[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { ALPHA[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { ALPHA[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
 pub(crate) fn call_at(
     owner: &str,
     root: &Path,
@@ -335,7 +596,7 @@ pub(crate) fn call_at(
         .write_all(bytes);
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     input.map_err(|e| e.to_string())?;
-    if action == "read" && out.status.code() == Some(44) {
+    if matches!(action, "read" | "download") && out.status.code() == Some(44) {
         return Ok(None);
     }
     if !out.status.success() {
@@ -368,5 +629,16 @@ mod tests {
         assert!(entries[0].is_dir);
         assert!(!entries[1].is_dir);
         assert_eq!(entries[2].size, 5);
+    }
+
+    #[test]
+    fn base64_roundtrips_binary_and_rejects_malformed_input() {
+        for payload in [b"".as_slice(), b"a", b"ab", b"abc", b"Hello RustPanel ZIP \x00\xff\xfe!"] {
+            let encoded = encode_base64(payload);
+            let decoded = decode_base64(&encoded).expect("valid base64");
+            assert_eq!(decoded, payload);
+        }
+        assert!(decode_base64("not-valid!").is_err());
+        assert!(decode_base64("abc").is_err());
     }
 }

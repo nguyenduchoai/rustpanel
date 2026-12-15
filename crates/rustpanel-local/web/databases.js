@@ -46,7 +46,36 @@
         ver.textContent = e.version.split(" ").slice(0, 3).join(" ");
         chip.append(ver);
       }
+      if (!e.installed) {
+        const instBtn = document.createElement("button");
+        instBtn.type = "button";
+        instBtn.className = "button primary btn-sm";
+        instBtn.textContent = "Cài đặt";
+        instBtn.disabled = busy;
+        instBtn.addEventListener("click", () => installDbEngine(e.engine, instBtn));
+        chip.append(instBtn);
+      }
       enginesEl.append(chip);
+    }
+  }
+
+  async function installDbEngine(engine, btn) {
+    if (!session || busy) return;
+    const runtimeLabel = engine === "postgres" ? "postgresql" : engine;
+    const active = session;
+    busy = true;
+    btn.disabled = true;
+    msg("Đang cài đặt " + engineLabel(engine, true) + " trên VPS (có thể mất vài phút)…");
+    try {
+      const res = await request("runtimes/install", { active, body: { runtime_label: runtimeLabel } });
+      if (session !== active) return;
+      msg(res.message || "Đã cài đặt " + engineLabel(engine, true) + ".");
+      await refreshDatabases();
+    } catch (err) {
+      if (session === active) msg(err.message, true);
+    } finally {
+      busy = false;
+      btn.disabled = false;
     }
   }
 
@@ -67,6 +96,24 @@
       const actTd = document.createElement("td");
       const wrap = document.createElement("div");
       wrap.className = "heading-actions";
+
+      if (db.engine === "mariadb" || db.engine === "postgres") {
+        const dumpBtn = document.createElement("button");
+        dumpBtn.type = "button";
+        dumpBtn.className = "button secondary btn-sm";
+        dumpBtn.textContent = "Tải SQL";
+        dumpBtn.disabled = busy;
+        dumpBtn.addEventListener("click", () => {
+          const url = "/panel/api/databases/" + encodeURIComponent(db.engine) + "/" + encodeURIComponent(db.name) + "/dump";
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = db.name + ".sql";
+          document.body.append(a);
+          a.click();
+          a.remove();
+        });
+        wrap.append(dumpBtn);
+      }
 
       const pwBtn = document.createElement("button");
       pwBtn.type = "button";

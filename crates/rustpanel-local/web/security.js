@@ -1,6 +1,10 @@
 "use strict";
 (() => {
   const postureEl = byId("security-posture");
+  const rulesBody = byId("sec-rules-body");
+  const rulesEmpty = byId("sec-rules-empty");
+  const f2bBody = byId("sec-f2b-body");
+  const f2bEmpty = byId("sec-f2b-empty");
   const triageBox = byId("sec-triage-box");
   const riskBadge = byId("sec-risk-badge");
   const alertsList = byId("sec-triage-alerts");
@@ -45,6 +49,102 @@
       const banned = jails.reduce((sum, j) => sum + Number(j.currently_banned || 0), 0);
       addChip("Fail2ban Jails (" + jails.length + ")", true, banned + " IP đang cấm", "Sẵn sàng");
     }
+    renderFirewallRules(data?.firewall);
+    renderFail2banTable(jails);
+  }
+
+  function renderFirewallRules(fw) {
+    if (!rulesBody || !rulesEmpty) return;
+    rulesBody.replaceChildren();
+    const lines = [];
+    if (Array.isArray(fw?.rules)) {
+      for (const r of fw.rules) if (typeof r === "string" && r.trim()) lines.push(r.trim());
+    } else if (Array.isArray(fw?.ports)) {
+      for (const p of fw.ports) lines.push(p + " (ALLOW)");
+    } else if (fw?.state) {
+      for (const p of fw.state.tcp || []) lines.push(p + "/tcp ALLOW IN");
+      for (const p of fw.state.udp || []) lines.push(p + "/udp ALLOW IN");
+      for (const ip of fw.state.blocked_ips || []) lines.push("Anywhere DENY IN " + ip);
+    }
+
+    for (const line of lines) {
+      const tr = document.createElement("tr");
+      const tdRule = document.createElement("td");
+      tdRule.className = "mono";
+      tdRule.textContent = line;
+
+      const tdAct = document.createElement("td");
+      const portMatch = line.match(/^(\d{1,5})\/(tcp|udp)\b.*\bALLOW\b/i);
+      const denyMatch = line.match(/\b(?:DENY|REJECT)\s+(?:IN\s+)?([0-9a-fA-F.:\/]+)/i);
+      if (portMatch) {
+        const port = Number(portMatch[1]);
+        const proto = portMatch[2].toLowerCase();
+        if (port !== 22 && port !== 80 && port !== 443) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "button secondary btn-sm";
+          btn.textContent = "Đóng cổng";
+          btn.addEventListener("click", () => {
+            if (window.confirm("Đóng cổng " + port + "/" + proto + " trên tường lửa?")) {
+              sendOp({ op: "firewall_remove_port", port, proto }, "Đang đóng cổng " + port + "/" + proto + "…");
+            }
+          });
+          tdAct.append(btn);
+        } else {
+          const keep = document.createElement("span");
+          keep.className = "muted";
+          keep.textContent = "Cổng hệ thống";
+          tdAct.append(keep);
+        }
+      } else if (denyMatch && denyMatch[1] && !denyMatch[1].startsWith("Anywhere")) {
+        const ip = denyMatch[1];
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "button secondary btn-sm";
+        btn.textContent = "Bỏ chặn";
+        btn.addEventListener("click", () => sendOp({ op: "firewall_unblock_ip", ip }, "Đang bỏ chặn " + ip + "…"));
+        tdAct.append(btn);
+      } else {
+        const muted = document.createElement("span");
+        muted.className = "muted";
+        muted.textContent = "—";
+        tdAct.append(muted);
+      }
+      tr.append(tdRule, tdAct);
+      rulesBody.append(tr);
+    }
+    rulesEmpty.hidden = lines.length > 0;
+    if (!lines.length) rulesEmpty.textContent = fw?.active ? "Chưa có luật tường lửa nào được liệt kê." : "Tường lửa chưa bật hoặc chưa có quy tắc.";
+  }
+
+  function renderFail2banTable(jails) {
+    if (!f2bBody || !f2bEmpty) return;
+    f2bBody.replaceChildren();
+    let count = 0;
+    for (const j of jails || []) {
+      const ips = Array.isArray(j.banned_ips) ? j.banned_ips : [];
+      if (!ips.length) continue;
+      for (const ip of ips) {
+        count++;
+        const tr = document.createElement("tr");
+        const tdJail = document.createElement("td");
+        tdJail.className = "mono";
+        tdJail.textContent = j.name || "sshd";
+        const tdIp = document.createElement("td");
+        tdIp.className = "mono";
+        tdIp.textContent = ip;
+        const tdAct = document.createElement("td");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "button secondary btn-sm";
+        btn.textContent = "Mở khoá";
+        btn.addEventListener("click", () => sendOp({ op: "fail2ban_unban", jail: j.name || "sshd", ip }, "Đang mở khoá " + ip + "…"));
+        tdAct.append(btn);
+        tr.append(tdJail, tdIp, tdAct);
+        f2bBody.append(tr);
+      }
+    }
+    f2bEmpty.hidden = count > 0;
   }
 
   function renderActionButtons(actions) {

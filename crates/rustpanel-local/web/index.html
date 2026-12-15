@@ -63,7 +63,7 @@
     <aside id="app-sidebar" class="sidebar" aria-label="Điều hướng chính">
       <div class="sidebar-head">
         <a href="#overview" class="wordmark" id="sidebar-brand" title="Tổng quan máy chủ"><span class="brand-mark" aria-hidden="true"></span><span class="brand-text">RustPanel</span></a>
-        <span class="version-pill">v1.3.1</span>
+        <span class="version-pill">v1.4.0</span>
       </div>
       <nav id="sidebar-nav" class="sidebar-nav" aria-label="Điều hướng bảng quản trị">
         <div class="nav-group">
@@ -71,6 +71,7 @@
           <a href="#overview" data-nav="overview" title="Tổng quan máy chủ"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span class="nav-text">Tổng quan</span></a>
           <a href="#websites" data-nav="websites" title="Website"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 0 0 18M12 3a14.5 14.5 0 0 1 0 18"/></svg><span class="nav-text">Website</span></a>
           <a href="#files" data-nav="files" title="Quản lý Tệp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span class="nav-text">Quản lý Tệp</span></a>
+          <a href="#websites" id="open-backups-nav" title="Sao lưu &amp; Kho Cloud"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg><span class="nav-text">Sao lưu &amp; Cloud</span></a>
         </div>
         <div class="nav-group">
           <span class="nav-label">Hạ tầng</span>
@@ -191,8 +192,14 @@
 
       <section id="files" class="view-page module-section" aria-labelledby="files-title" hidden>
         <div class="section-heading">
-          <div><h2 id="files-title">Quản lý Tệp</h2><p class="muted">Duyệt thư mục và chỉnh sửa cấu hình của từng website một cách an toàn.</p></div>
-          <div class="heading-actions"><button type="button" class="button secondary" id="files-new-btn">Tệp mới</button><button type="button" class="button secondary" id="files-refresh-btn">Làm mới</button></div>
+          <div><h2 id="files-title">Quản lý Tệp</h2><p class="muted">Duyệt thư mục, tải lên tệp / giải nén ZIP 1-click và chỉnh sửa mã nguồn website.</p></div>
+          <div class="heading-actions">
+            <input type="file" id="files-upload-input" multiple hidden>
+            <button type="button" class="button primary btn-sm" id="files-upload-btn">Upload tệp / ZIP</button>
+            <button type="button" class="button secondary btn-sm" id="files-mkdir-btn">Thư mục mới</button>
+            <button type="button" class="button secondary btn-sm" id="files-new-btn">Tệp mới</button>
+            <button type="button" class="button secondary btn-sm" id="files-refresh-btn">Làm mới</button>
+          </div>
         </div>
         <div class="panel-card">
           <div class="toolbar-row">
@@ -330,6 +337,28 @@
             </div>
           </div>
           <div class="security-grid">
+            <div class="field-group form-stack">
+              <h3>Luật tường lửa đang mở</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Quy tắc / Cổng</th><th>Thao tác</th></tr></thead>
+                  <tbody id="sec-rules-body"></tbody>
+                </table>
+              </div>
+              <p id="sec-rules-empty" class="empty-inline muted">Đang tải danh sách luật tường lửa…</p>
+            </div>
+            <div class="field-group form-stack">
+              <h3>Fail2ban Jails &amp; IP đang bị cấm</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Jail</th><th>IP đang cấm</th><th>Thao tác</th></tr></thead>
+                  <tbody id="sec-f2b-body"></tbody>
+                </table>
+              </div>
+              <p id="sec-f2b-empty" class="empty-inline muted">Hiện chưa có IP nào bị Fail2ban cấm.</p>
+            </div>
+          </div>
+          <div class="security-grid">
             <form id="sec-port-form" class="field-group form-stack">
               <h3>Cổng tường lửa</h3>
               <div class="form-grid">
@@ -389,6 +418,28 @@
             </div>
           </div>
           <p id="tunnel-notice" class="notice" role="status" hidden></p>
+          <div class="security-grid">
+            <div class="field-group form-stack">
+              <h3>Luật tường lửa đang mở</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Quy tắc / Cổng</th><th>Thao tác</th></tr></thead>
+                  <tbody id="sec-rules-body"></tbody>
+                </table>
+              </div>
+              <p id="sec-rules-empty" class="empty-inline muted">Đang tải danh sách luật tường lửa…</p>
+            </div>
+            <div class="field-group form-stack">
+              <h3>Fail2ban Jails &amp; IP đang bị cấm</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Jail</th><th>IP đang cấm</th><th>Thao tác</th></tr></thead>
+                  <tbody id="sec-f2b-body"></tbody>
+                </table>
+              </div>
+              <p id="sec-f2b-empty" class="empty-inline muted">Hiện chưa có IP nào bị Fail2ban cấm.</p>
+            </div>
+          </div>
           <div class="security-grid">
             <form id="tunnel-quick-form" class="field-group form-stack">
               <h3>Chế độ 1 · Quick Tunnel (Không cần tài khoản)</h3>
@@ -528,6 +579,28 @@
             <div><button type="submit" class="button secondary">Thêm / Lưu Provider</button></div>
           </form>
 
+          <div class="security-grid">
+            <div class="field-group form-stack">
+              <h3>Luật tường lửa đang mở</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Quy tắc / Cổng</th><th>Thao tác</th></tr></thead>
+                  <tbody id="sec-rules-body"></tbody>
+                </table>
+              </div>
+              <p id="sec-rules-empty" class="empty-inline muted">Đang tải danh sách luật tường lửa…</p>
+            </div>
+            <div class="field-group form-stack">
+              <h3>Fail2ban Jails &amp; IP đang bị cấm</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Jail</th><th>IP đang cấm</th><th>Thao tác</th></tr></thead>
+                  <tbody id="sec-f2b-body"></tbody>
+                </table>
+              </div>
+              <p id="sec-f2b-empty" class="empty-inline muted">Hiện chưa có IP nào bị Fail2ban cấm.</p>
+            </div>
+          </div>
           <div class="security-grid">
             <div class="field-group form-stack">
               <h3>Bộ nhớ sự cố VPS (Incident Memory)</h3>
@@ -753,9 +826,21 @@
       </div>
       <p class="hint">Trỏ DNS của tên miền về VPS để mở website trong trình duyệt.</p>
       <label>Loại website<select id="site-kind">
-        <option value="static">Website tĩnh từ Git</option><option value="proxy">Ứng dụng có sẵn trên VPS (reverse proxy)</option>
-        <optgroup label="Triển khai ứng dụng từ Git"><option value="php">PHP</option><option value="node">Node.js</option><option value="python">Python</option><option value="go">Go</option><option value="rust">Rust</option></optgroup>
+        <option value="static">Website tĩnh (Upload / Git)</option><option value="proxy">Ứng dụng có sẵn trên VPS (reverse proxy)</option>
+        <optgroup label="Ứng dụng &amp; Mã nguồn"><option value="php">PHP / WordPress / Laravel</option><option value="node">Node.js</option><option value="python">Python</option><option value="go">Go</option><option value="rust">Rust</option></optgroup>
       </select></label>
+      <div id="source-mode-wrap">
+        <label>Cách đưa mã nguồn lên VPS<select id="site-source-mode">
+          <option value="blank">Tạo thư mục trống để upload tệp / ZIP (như aaPanel)</option>
+          <option value="git">Triển khai tự động từ kho Git công khai (HTTPS)</option>
+        </select></label>
+      </div>
+      <div id="php-preset-wrap" hidden>
+        <label>Cấu trúc thư mục gốc PHP<select id="php-preset">
+          <option value="">Mặc định (PHP thuần / WordPress · thư mục gốc /)</option>
+          <option value="laravel">Laravel (trỏ document root vào /public)</option>
+        </select></label>
+      </div>
       <fieldset id="git-fields" class="field-group">
         <legend>Mã nguồn</legend>
         <label>Kho Git công khai (HTTPS)<input id="site-repo" required type="url" maxlength="512" placeholder="https://github.com/to-chuc/website.git" autocapitalize="none" spellcheck="false"></label>
@@ -796,6 +881,7 @@
       </div>
       <div class="heading-actions">
         <button type="button" class="button secondary" id="manage-files-btn">Quản lý tệp</button>
+        <button type="button" class="button secondary" id="manage-env-btn">Biến môi trường (.env)</button>
         <button type="button" class="button secondary" id="manage-logs-btn">Xem nhật ký</button>
         <button type="button" class="button secondary" id="manage-edit-btn">Sửa cấu hình</button>
         <button type="button" class="button danger" id="manage-delete-btn">Xoá website</button>
@@ -870,6 +956,24 @@
       <p id="docker-stack-notice" class="notice" role="status" hidden></p>
       <div class="dialog-footer"><button type="button" class="button secondary" data-close>Đóng</button><button type="submit" id="docker-stack-submit" class="button primary">Triển khai Stack</button></div>
     </form>
+  </dialog>
+
+  <dialog id="site-env-dialog" class="dialog-wide" aria-labelledby="site-env-title">
+    <header class="dialog-heading"><h2 id="site-env-title">Biến môi trường (.env)</h2><button type="button" class="close" data-close aria-label="Đóng">×</button></header>
+    <form id="site-env-form" class="dialog-form">
+      <p class="hint">Tệp <code>.env</code> luôn được lưu với quyền riêng tư <code>0600</code> thuộc user của website.</p>
+      <label>Nội dung tệp .env<textarea id="site-env-content" class="code-editor" rows="12" spellcheck="false" placeholder="APP_ENV=production&#10;APP_DEBUG=false&#10;DB_HOST=127.0.0.1"></textarea></label>
+      <label class="check"><input id="site-env-restart" type="checkbox" checked>Khởi động lại website ngay sau khi lưu</label>
+      <p id="site-env-notice" class="notice" role="status" hidden></p>
+      <div class="dialog-footer"><button type="button" class="button secondary" data-close>Đóng</button><button type="submit" id="site-env-submit" class="button primary">Lưu .env (0600)</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="service-logs-dialog" class="dialog-wide" aria-labelledby="service-logs-title">
+    <header class="dialog-heading"><h2 id="service-logs-title">Nhật ký dịch vụ</h2><button type="button" class="close" data-close aria-label="Đóng">×</button></header>
+    <div class="manage-body">
+      <pre id="service-logs-output" class="log-output"></pre>
+    </div>
   </dialog>
   <template id="site-row">
     <li class="site-row"><div class="site-identity"><strong class="row-name"></strong><span class="row-host"></span></div><span class="row-runtime"></span><span class="row-state state"></span><button type="button" class="button secondary row-manage">Quản lý</button></li>

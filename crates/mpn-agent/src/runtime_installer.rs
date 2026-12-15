@@ -21,6 +21,8 @@ pub struct RuntimeStatusItem {
     pub installed: bool,
     pub version: String,
     pub service_active: Option<bool>,
+    #[serde(default)]
+    pub service_unit: Option<String>,
     pub installable: bool,
 }
 
@@ -63,6 +65,7 @@ pub fn list_host_runtimes() -> Vec<RuntimeStatusItem> {
         installed: !nginx_ver.is_empty() || crate::security::find_binary("nginx").is_some(),
         version: nginx_ver,
         service_active: systemd_is_active("nginx"),
+        service_unit: Some("nginx".into()),
         installable: true,
     });
 
@@ -85,6 +88,7 @@ pub fn list_host_runtimes() -> Vec<RuntimeStatusItem> {
             } else {
                 None
             },
+            service_unit: installed.then(|| format!("php{ver}-fpm")),
             installable: true,
         });
     }
@@ -109,6 +113,7 @@ pub fn list_host_runtimes() -> Vec<RuntimeStatusItem> {
             installed: !version.is_empty(),
             version,
             service_active: None,
+            service_unit: None,
             installable: true,
         });
     }
@@ -126,6 +131,7 @@ pub fn list_host_runtimes() -> Vec<RuntimeStatusItem> {
         installed: !py_ver.is_empty(),
         version: py_ver,
         service_active: None,
+        service_unit: None,
         installable: true,
     });
 
@@ -142,6 +148,7 @@ pub fn list_host_runtimes() -> Vec<RuntimeStatusItem> {
         installed: !go_ver.is_empty(),
         version: go_ver,
         service_active: None,
+        service_unit: None,
         installable: true,
     });
 
@@ -158,17 +165,20 @@ pub fn list_host_runtimes() -> Vec<RuntimeStatusItem> {
         installed: !rust_ver.is_empty(),
         version: rust_ver,
         service_active: None,
+        service_unit: None,
         installable: true,
     });
 
     let docker_ver = first_line_output("docker", &["--version"]).unwrap_or_default();
+    let docker_installed = !docker_ver.is_empty() || crate::security::find_binary("docker").is_some();
     items.push(RuntimeStatusItem {
         id: "docker-engine".into(),
         label: "Docker Engine".into(),
         category: "container".into(),
-        installed: !docker_ver.is_empty() || crate::security::find_binary("docker").is_some(),
+        installed: docker_installed,
         version: docker_ver,
         service_active: systemd_is_active("docker"),
+        service_unit: docker_installed.then(|| "docker".into()),
         installable: true,
     });
 
@@ -177,6 +187,13 @@ pub fn list_host_runtimes() -> Vec<RuntimeStatusItem> {
         .as_deref()
         .and_then(|b| first_line_output(b, &["--version"]))
         .unwrap_or_default();
+    let maria_unit = if systemd_is_active("mariadb").unwrap_or(false) {
+        "mariadb"
+    } else if systemd_is_active("mysql").unwrap_or(false) {
+        "mysql"
+    } else {
+        "mariadb"
+    };
     items.push(RuntimeStatusItem {
         id: "mariadb".into(),
         label: "MariaDB / MySQL".into(),
@@ -191,6 +208,7 @@ pub fn list_host_runtimes() -> Vec<RuntimeStatusItem> {
         } else {
             None
         },
+        service_unit: maria_bin.is_some().then(|| maria_unit.into()),
         installable: true,
     });
 
@@ -210,6 +228,7 @@ pub fn list_host_runtimes() -> Vec<RuntimeStatusItem> {
         } else {
             None
         },
+        service_unit: pg_bin.is_some().then(|| "postgresql".into()),
         installable: true,
     });
 
@@ -234,6 +253,7 @@ pub fn list_host_runtimes() -> Vec<RuntimeStatusItem> {
         } else {
             None
         },
+        service_unit: mongo_bin.is_some().then(|| "mongod".into()),
         installable: true,
     });
 
@@ -257,10 +277,110 @@ pub fn list_host_runtimes() -> Vec<RuntimeStatusItem> {
         } else {
             None
         },
+        service_unit: redis_bin.is_some().then(|| "redis-server".into()),
         installable: true,
     });
 
     items
+}
+
+const ALLOWED_HOST_SERVICES: &[&str] = &[
+    "nginx",
+    "mariadb",
+    "mysql",
+    "postgresql",
+    "mongod",
+    "redis-server",
+    "docker",
+    "fail2ban",
+    "php8.4-fpm",
+    "php8.3-fpm",
+    "php8.2-fpm",
+    "php8.1-fpm",
+    "php8.0-fpm",
+    "php7.4-fpm",
+    "rustpanel-cloudflared",
+];
+
+pub fn control_host_service(
+    unit: &str,
+    action: mpn_protocol::HostServiceAction,
+    real: bool,
+) -> Result<serde_json::Value, String> {
+    let unit = unit.trim();
+    if !ALLOWED_HOST_SERVICES.contains(&unit) {
+        return Err(format!("Dịch vụ '{unit}' không nằm trong danh sách được phép điều khiển."));
+    }
+    if !real {
+        return Ok(serde_json::json!({
+            "unit": unit,
+            "message": format!("[DRY-RUN] Thao tác dịch vụ {unit} hợp lệ."),
+            "logs": "",
+        }));
+    }
+    match action {
+        mpn_protocol::HostServiceAction::Logs { tail } => {
+            let n = tail.clamp(10, 400).to_string();
+            let out = Command::new("journalctl")
+                .args(["-u", unit, "-n", &n, "--no-pager", "-o", "short-iso"])
+                .output()
+                .map_err(|e| format!("Không đọc được nhật ký {unit}: {e}"))?;
+            let text = crate::security_triage::redact_sensitive(
+                String::from_utf8_lossy(&out.stdout).trim(),
+            );
+            Ok(serde_json::json!({
+                "unit": unit,
+                "logs": text,
+                "message": format!("Đã đọc nhật ký dịch vụ {unit}."),
+            }))
+        }
+        mpn_protocol::HostServiceAction::Start
+        | mpn_protocol::HostServiceAction::Stop
+        | mpn_protocol::HostServiceAction::Restart
+        | mpn_protocol::HostServiceAction::Reload => {
+            if unit == "nginx"
+                && matches!(
+                    action,
+                    mpn_protocol::HostServiceAction::Reload
+                        | mpn_protocol::HostServiceAction::Restart
+                )
+            {
+                let test = Command::new("nginx")
+                    .arg("-t")
+                    .output()
+                    .map_err(|e| format!("Không kiểm tra được nginx -t: {e}"))?;
+                if !test.status.success() {
+                    return Err(format!(
+                        "Cấu hình Nginx có lỗi (đã huỷ reload để tránh sập web): {}",
+                        String::from_utf8_lossy(&test.stderr).trim()
+                    ));
+                }
+            }
+            let verb = match action {
+                mpn_protocol::HostServiceAction::Start => "start",
+                mpn_protocol::HostServiceAction::Stop => "stop",
+                mpn_protocol::HostServiceAction::Restart => "restart",
+                mpn_protocol::HostServiceAction::Reload => "reload",
+                mpn_protocol::HostServiceAction::Logs { .. } => unreachable!(),
+            };
+            let out = Command::new("systemctl")
+                .args([verb, unit])
+                .output()
+                .map_err(|e| format!("Không chạy được systemctl {verb} {unit}: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "systemctl {verb} {unit} thất bại: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            let active = systemd_is_active(unit).unwrap_or(false);
+            Ok(serde_json::json!({
+                "unit": unit,
+                "active": active,
+                "message": format!("Đã thực hiện '{verb}' dịch vụ {unit}."),
+            }))
+        }
+    }
 }
 
 pub fn validate_runtime_label(label: &str) -> Result<(&'static str, String), String> {

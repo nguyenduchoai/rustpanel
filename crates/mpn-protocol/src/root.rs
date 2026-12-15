@@ -8,8 +8,8 @@ use crate::security::SecurityOp;
 use crate::site::SiteConfig;
 use serde::{Deserialize, Serialize};
 
-/// Giới hạn kích thước 1 yêu cầu JSON trên socket (chống làm tràn bộ nhớ root helper).
-pub const ROOT_SOCKET_MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+/// Giới hạn kích thước 1 yêu cầu JSON trên socket (hỗ trợ upload tệp / ZIP tới 24 MiB base64).
+pub const ROOT_SOCKET_MAX_REQUEST_BYTES: usize = 36 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -107,6 +107,40 @@ pub enum RootRequest {
         #[serde(default)]
         owner_id: Option<uuid::Uuid>,
     },
+    MkdirSiteDir {
+        site: SiteConfig,
+        rel_path: String,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+    },
+    RenameSiteEntry {
+        site: SiteConfig,
+        from_path: String,
+        to_path: String,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+    },
+    UploadSiteFile {
+        site: SiteConfig,
+        rel_path: String,
+        content_base64: String,
+        permissions: String,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+    },
+    ExtractSiteZip {
+        site: SiteConfig,
+        rel_path: String,
+        dest_dir: String,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+    },
+    DownloadSiteFile {
+        site: SiteConfig,
+        rel_path: String,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+    },
     SiteLogs {
         site: SiteConfig,
         log_kind: SiteLogKind,
@@ -135,6 +169,10 @@ pub enum RootRequest {
     InstallRuntime {
         runtime_label: String,
     },
+    ControlHostService {
+        unit: String,
+        action: HostServiceAction,
+    },
     CloudflareTunnel {
         op: crate::cloudflare::CloudflareTunnelOp,
     },
@@ -153,6 +191,17 @@ pub enum SiteLogKind {
     NginxError,
     NginxAccess,
     PhpFpm,
+}
+
+/// Thao tác điều khiển dịch vụ hệ thống (Nginx, PHP-FPM, MariaDB, PostgreSQL, MongoDB, Redis, Docker).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum HostServiceAction {
+    Start,
+    Stop,
+    Restart,
+    Reload,
+    Logs { tail: usize },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -230,6 +230,9 @@ input[type="checkbox"] { width: 18px; height: 18px; flex: none; accent-color: va
 .file-item-btn:hover { background: #edeee6; }
 .file-item-btn.active { background: #e4ebe5; font-weight: 650; }
 .file-item-meta { color: var(--muted); font: .78rem var(--mono); flex: none; }
+.file-row-wrap { display: flex; align-items: center; gap: 6px; padding-right: 6px; }
+.file-row-wrap > .file-item-btn { flex: 1; min-width: 0; }
+.file-item-actions { display: flex; gap: 4px; flex-shrink: 0; }
 .file-editor-pane { min-width: 0; }
 .code-editor { width: 100%; min-height: 220px; padding: 12px; border: 1px solid #a8b3a7; border-radius: 6px; background: #fff; color: var(--ink); font: .86rem/1.55 var(--mono); resize: vertical; }
 .table-wrap { overflow-x: auto; }

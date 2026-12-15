@@ -100,6 +100,15 @@ pub fn validate(site: &SiteConfig) -> Result<(), String> {
                 );
             }
         }
+        RuntimeConfig::Static { .. } | RuntimeConfig::Php { .. } => {
+            if let Some(url) = site.codebase.git_repo_url.as_deref() {
+                if !https_repository(url) || site.codebase.git_branch.is_empty() {
+                    return Err(
+                        "Cần URL kho Git HTTPS không chứa thông tin đăng nhập và tên nhánh.".into(),
+                    );
+                }
+            }
+        }
         _ => {
             if !site
                 .codebase

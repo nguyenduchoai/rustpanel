@@ -2,8 +2,9 @@
 
 use crate::{http_error::ApiError, root_rpc};
 use axum::{
-    extract::{rejection::JsonRejection, State},
-    http::StatusCode,
+    extract::{rejection::JsonRejection, Path, State},
+    http::{header, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -70,6 +71,10 @@ pub(crate) fn routes(root_socket: String) -> Router {
         .route("/panel/api/databases", get(overview).post(create_database))
         .route("/panel/api/databases/delete", post(delete_database))
         .route("/panel/api/databases/password", post(reset_password))
+        .route(
+            "/panel/api/databases/{engine}/{db_name}/dump",
+            get(dump_database),
+        )
         .with_state(socket)
 }
 
@@ -162,4 +167,38 @@ async fn reset_password(
         "username": req.username.trim(),
         "password": password,
     })))
+}
+
+async fn dump_database(
+    State(socket): State<Arc<String>>,
+    Path((engine_str, db_name)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let engine = match engine_str.as_str() {
+        "mariadb" | "mysql" => DatabaseEngine::Mariadb,
+        "postgres" | "postgresql" => DatabaseEngine::Postgres,
+        _ => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "Xuất tệp .sql hiện hỗ trợ MariaDB và PostgreSQL.",
+            ))
+        }
+    };
+    let db_name = db_name.trim().to_string();
+    let op = DatabaseOp::DumpDatabase {
+        engine,
+        db_name: db_name.clone(),
+    };
+    op.validate()
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    let data = root_rpc::call_data(&socket, &RootRequest::Database { op }, 90).await?;
+    let sql = data["sql"].as_str().unwrap_or("").to_string();
+    let mut resp = (StatusCode::OK, sql).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/sql; charset=utf-8"),
+    );
+    if let Ok(val) = HeaderValue::from_str(&format!("attachment; filename=\"{db_name}.sql\"")) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, val);
+    }
+    Ok(resp)
 }

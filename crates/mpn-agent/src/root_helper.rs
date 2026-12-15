@@ -303,6 +303,153 @@ pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
                 Err(e) => RootResponse::err(e),
             }
         }
+        RootRequest::MkdirSiteDir {
+            site,
+            rel_path,
+            owner_id,
+        } => {
+            if !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            if let Err(e) = site.validate() {
+                return RootResponse::err(format!("SiteConfig bị từ chối: {e}"));
+            }
+            if let Err(e) =
+                crate::local_ownership::authorize(&site, owner_id.map(|id| (id, false)), false)
+            {
+                return RootResponse::err(e);
+            }
+            if let Err(e) = crate::site_binding::authorize(&site, false) {
+                return RootResponse::err(e);
+            }
+            match crate::site_files::mkdir(&site, &rel_path) {
+                Ok(()) => RootResponse::ok(format!("Đã tạo thư mục {rel_path}")),
+                Err(e) => RootResponse::err(e),
+            }
+        }
+        RootRequest::RenameSiteEntry {
+            site,
+            from_path,
+            to_path,
+            owner_id,
+        } => {
+            if !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            if let Err(e) = site.validate() {
+                return RootResponse::err(format!("SiteConfig bị từ chối: {e}"));
+            }
+            if let Err(e) =
+                crate::local_ownership::authorize(&site, owner_id.map(|id| (id, false)), false)
+            {
+                return RootResponse::err(e);
+            }
+            if let Err(e) = crate::site_binding::authorize(&site, false) {
+                return RootResponse::err(e);
+            }
+            match crate::site_files::rename_entry(&site, &from_path, &to_path) {
+                Ok(()) => RootResponse::ok(format!("Đã đổi tên {from_path} → {to_path}")),
+                Err(e) => RootResponse::err(e),
+            }
+        }
+        RootRequest::UploadSiteFile {
+            site,
+            rel_path,
+            content_base64,
+            permissions,
+            owner_id,
+        } => {
+            if !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            if let Err(e) = site.validate() {
+                return RootResponse::err(format!("SiteConfig bị từ chối: {e}"));
+            }
+            if let Err(e) =
+                crate::local_ownership::authorize(&site, owner_id.map(|id| (id, false)), false)
+            {
+                return RootResponse::err(e);
+            }
+            if let Err(e) = crate::site_binding::authorize(&site, false) {
+                return RootResponse::err(e);
+            }
+            let bytes = match crate::site_files::decode_base64(&content_base64) {
+                Ok(b) => b,
+                Err(e) => return RootResponse::err(e),
+            };
+            match crate::site_files::upload_bytes(&site, &rel_path, &permissions, &bytes) {
+                Ok(()) => RootResponse {
+                    ok: true,
+                    message: format!("Đã tải lên {rel_path} ({} byte)", bytes.len()),
+                    logs: vec![],
+                    data: Some(serde_json::json!({ "rel_path": rel_path, "size": bytes.len() })),
+                },
+                Err(e) => RootResponse::err(e),
+            }
+        }
+        RootRequest::ExtractSiteZip {
+            site,
+            rel_path,
+            dest_dir,
+            owner_id,
+        } => {
+            if !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            if let Err(e) = site.validate() {
+                return RootResponse::err(format!("SiteConfig bị từ chối: {e}"));
+            }
+            if let Err(e) =
+                crate::local_ownership::authorize(&site, owner_id.map(|id| (id, false)), false)
+            {
+                return RootResponse::err(e);
+            }
+            if let Err(e) = crate::site_binding::authorize(&site, false) {
+                return RootResponse::err(e);
+            }
+            match crate::site_files::extract_zip(&site, &rel_path, &dest_dir) {
+                Ok(count) => RootResponse {
+                    ok: true,
+                    message: format!("Đã giải nén {count} tệp từ {rel_path}."),
+                    logs: vec![],
+                    data: Some(serde_json::json!({ "extracted_files": count })),
+                },
+                Err(e) => RootResponse::err(e),
+            }
+        }
+        RootRequest::DownloadSiteFile {
+            site,
+            rel_path,
+            owner_id,
+        } => {
+            if !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            if let Err(e) = site.validate() {
+                return RootResponse::err(format!("SiteConfig bị từ chối: {e}"));
+            }
+            if let Err(e) =
+                crate::local_ownership::authorize(&site, owner_id.map(|id| (id, false)), false)
+            {
+                return RootResponse::err(e);
+            }
+            if let Err(e) = crate::site_binding::authorize(&site, false) {
+                return RootResponse::err(e);
+            }
+            match crate::site_files::download(&site, &rel_path) {
+                Ok(bytes) => RootResponse {
+                    ok: true,
+                    message: "OK".into(),
+                    logs: vec![],
+                    data: Some(serde_json::json!({
+                        "rel_path": rel_path,
+                        "size": bytes.len(),
+                        "content_base64": crate::site_files::encode_base64(&bytes),
+                    })),
+                },
+                Err(e) => RootResponse::err(e),
+            }
+        }
         RootRequest::SiteLogs {
             site,
             log_kind,
@@ -438,6 +585,34 @@ pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
                 is_real_system_execution(),
             ) {
                 Ok(msg) => RootResponse::ok(msg),
+                Err(e) => RootResponse::err(e),
+            }
+        }
+        RootRequest::ControlHostService { unit, action } => {
+            let mutating = !matches!(action, mpn_protocol::HostServiceAction::Logs { .. });
+            if mutating && !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            let _guard = if mutating {
+                Some(exec_lock.lock().unwrap_or_else(|p| p.into_inner()))
+            } else {
+                None
+            };
+            match crate::runtime_installer::control_host_service(
+                &unit,
+                action,
+                is_real_system_execution(),
+            ) {
+                Ok(data) => RootResponse {
+                    ok: true,
+                    message: data
+                        .get("message")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("OK")
+                        .to_string(),
+                    logs: vec![],
+                    data: Some(data),
+                },
                 Err(e) => RootResponse::err(e),
             }
         }
