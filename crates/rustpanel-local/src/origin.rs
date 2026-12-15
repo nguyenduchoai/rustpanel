@@ -53,6 +53,15 @@ impl ParsedOrigin {
                     .strip_suffix(":443")
                     .is_some_and(|h| h.eq_ignore_ascii_case(&self.authority)))
     }
+
+    fn matches_origin(&self, actual_origin: &str) -> bool {
+        let normalized = actual_origin.trim();
+        normalized.eq_ignore_ascii_case(&self.serialized)
+            || (self.port == 443
+                && normalized
+                    .strip_suffix(":443")
+                    .is_some_and(|o| o.eq_ignore_ascii_case(&self.serialized)))
+    }
 }
 
 pub struct ManagementOrigin {
@@ -138,14 +147,14 @@ impl ManagementOrigin {
             .unwrap_or_default()
     }
 
-    fn resolve_matched_origin(&self, actual_host: &str) -> Option<String> {
+    fn resolve_matched_origin(&self, actual_host: &str) -> Option<ParsedOrigin> {
         if self.primary.matches_host(actual_host) {
-            return Some(self.primary.serialized.clone());
+            return Some(self.primary.clone());
         }
         if let Ok(guard) = self.extra.read() {
             for item in guard.iter() {
                 if item.matches_host(actual_host) {
-                    return Some(item.serialized.clone());
+                    return Some(item.clone());
                 }
             }
         }
@@ -156,7 +165,7 @@ impl ManagementOrigin {
         let headers = request.headers();
         let actual_host = single_header(headers, header::HOST.as_str());
         let matched_origin = actual_host.and_then(|h| self.resolve_matched_origin(h));
-        let Some(expected_origin) = matched_origin else {
+        let Some(expected) = matched_origin else {
             return Err(ApiError::new(
                 StatusCode::MISDIRECTED_REQUEST,
                 "Host không khớp địa chỉ quản trị.",
@@ -169,13 +178,29 @@ impl ManagementOrigin {
             ));
         }
         let safe_method = matches!(*request.method(), Method::GET | Method::HEAD);
-        if (!safe_method || headers.contains_key(header::ORIGIN))
-            && single_header(headers, header::ORIGIN.as_str()) != Some(expected_origin.as_str())
+        let origin_present = headers.contains_key(header::ORIGIN);
+        let origin_val = single_header(headers, header::ORIGIN.as_str());
+        if (!safe_method || origin_present)
+            && !origin_val.is_some_and(|val| expected.matches_origin(val))
         {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "Origin không khớp địa chỉ quản trị.",
-            ));
+            let hint = match origin_val {
+                Some(v) if v.starts_with("http://") => format!(
+                    "Origin không khớp địa chỉ quản trị (đang mở qua HTTP; hãy truy cập {}/panel).",
+                    expected.serialized
+                ),
+                Some(v) => {
+                    let clean: String = v.chars().filter(|c| !c.is_control()).take(80).collect();
+                    format!(
+                        "Origin không khớp địa chỉ quản trị (nhận: {clean}, cần: {}). Hãy mở đúng {}/panel.",
+                        expected.serialized, expected.serialized
+                    )
+                }
+                None => format!(
+                    "Origin không khớp địa chỉ quản trị (thiếu hoặc trùng header Origin; hãy mở trực tiếp {}/panel).",
+                    expected.serialized
+                ),
+            };
+            return Err(ApiError::new(StatusCode::FORBIDDEN, hint));
         }
         if request.uri().path().starts_with("/panel/api/")
             && headers.contains_key("sec-fetch-site")
@@ -300,5 +325,33 @@ mod tests {
             reloaded.extra_origins(),
             vec!["https://panel.myhome.example.com"]
         );
+    }
+
+    #[test]
+    fn origin_accepts_default_443_and_rejects_null_http_or_cross_site() {
+        let origin = ManagementOrigin::parse("https://103.20.102.185").unwrap();
+
+        // Explicit :443 on Origin matches port-443 canonical origin
+        let port443 = Request::builder()
+            .method(Method::POST)
+            .uri("/panel/api/login")
+            .header(header::HOST, "103.20.102.185")
+            .header(header::ORIGIN, "https://103.20.102.185:443")
+            .body(Body::empty())
+            .unwrap();
+        assert!(origin.check(&port443).is_ok());
+
+        // Null, HTTP downgraded, or cross-site Origin is strictly rejected
+        for bad in ["null", "http://103.20.102.185", "https://evil.example.com"] {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/panel/api/login")
+                .header(header::HOST, "103.20.102.185")
+                .header(header::ORIGIN, bad)
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap();
+            assert!(origin.check(&req).is_err());
+        }
     }
 }
