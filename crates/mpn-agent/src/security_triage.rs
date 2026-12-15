@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::Command;
 
@@ -433,6 +433,120 @@ fn sample_top_processes() -> Vec<ProcessSample> {
         .collect()
 }
 
+const PUBLIC_SECRET_SIGNATURES: &[(&str, &str)] = &[
+    ("sk-ant-", "Anthropic API key"),
+    ("sk-proj-", "OpenAI API key"),
+    ("AIzaSy", "Google API key"),
+    ("ghp_", "GitHub Personal Access Token"),
+    ("xoxb-", "Slack Bot Token"),
+    ("-----BEGIN PRIVATE KEY-----", "Private Key"),
+    ("-----BEGIN RSA PRIVATE KEY-----", "RSA Private Key"),
+];
+
+/// Zero-token static hygiene audit for Vibe-Coding / web apps under `/home/site_*/www`:
+/// checks `.env` permissions, exposed `.env`/`.git` in `public/`, and hardcoded API keys
+/// inside public `.js`/`.html`/`.json` assets (never emits raw secret values).
+pub fn scan_site_hygiene(home_root: &Path) -> Vec<String> {
+    let mut findings = Vec::new();
+    let Ok(entries) = fs::read_dir(home_root) else {
+        return findings;
+    };
+    for entry in entries.flatten().take(32) {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with("site_") {
+            continue;
+        }
+        let www = entry.path().join("www");
+        if !www.is_dir() {
+            continue;
+        }
+        let site_label = name_str.strip_prefix("site_").unwrap_or(&name_str);
+
+        let dotenv = www.join(".env");
+        if let Ok(md) = fs::symlink_metadata(&dotenv) {
+            if md.is_file() && (md.mode() & 0o077) != 0 {
+                findings.push(format!(
+                    "Site '{site_label}': tệp .env có quyền {:04o} quá rộng (nên đặt 0600 để tránh lộ secret).",
+                    md.mode() & 0o7777
+                ));
+            }
+        }
+
+        let public_dir = www.join("public");
+        if public_dir.is_dir() {
+            if public_dir.join(".env").is_file() {
+                findings.push(format!(
+                    "Site '{site_label}': tệp .env nằm trong thư mục public/ có nguy cơ bị tải công khai!"
+                ));
+            }
+            if public_dir.join(".git").join("HEAD").is_file() {
+                findings.push(format!(
+                    "Site '{site_label}': thư mục .git nằm lộ trong public/ có thể bị tải toàn bộ mã nguồn!"
+                ));
+            }
+
+            let mut scanned_files = 0usize;
+            let mut stack = vec![public_dir.clone()];
+            while let Some(dir) = stack.pop() {
+                if scanned_files >= 40 || findings.len() >= 16 {
+                    break;
+                }
+                let Ok(dir_iter) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                for item in dir_iter.flatten() {
+                    if scanned_files >= 40 || findings.len() >= 16 {
+                        break;
+                    }
+                    let path = item.path();
+                    let Ok(md) = fs::symlink_metadata(&path) else {
+                        continue;
+                    };
+                    if md.file_type().is_symlink() {
+                        continue;
+                    }
+                    if md.is_dir() {
+                        let fname = item.file_name();
+                        let fstr = fname.to_string_lossy();
+                        if fstr != "node_modules" && fstr != ".git" && stack.len() < 8 {
+                            stack.push(path);
+                        }
+                        continue;
+                    }
+                    if !md.is_file() || md.len() == 0 || md.len() > 128 * 1024 {
+                        continue;
+                    }
+                    let ext = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if !matches!(ext.as_str(), "js" | "mjs" | "html" | "htm" | "json") {
+                        continue;
+                    }
+                    scanned_files += 1;
+                    let content = read_tail_safe(&path, 128 * 1024);
+                    for (sig, label) in PUBLIC_SECRET_SIGNATURES {
+                        if content.contains(sig) {
+                            let rel = path
+                                .strip_prefix(&www)
+                                .unwrap_or(&path)
+                                .display()
+                                .to_string();
+                            findings.push(format!(
+                                "Site '{site_label}': nghi lộ {label} trong tệp công khai '{rel}' (cần chuyển key về biến môi trường phía máy chủ và đổi key ngay!)."
+                            ));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    findings
+}
+
 /// Runs a fast deterministic host security triage inside `mpn-root` without holding full logs in memory.
 pub fn collect_security_triage(real: bool) -> Value {
     if !real {
@@ -531,11 +645,17 @@ pub fn collect_security_triage(real: bool) -> Value {
         risk_score = risk_score.saturating_add(35);
         alerts.push("Báo cáo ClamAV gần nhất có phát hiện tệp nghi nhiễm mã độc.".into());
     }
+    let hygiene_findings = scan_site_hygiene(Path::new("/home"));
+    for h in &hygiene_findings {
+        risk_score = risk_score.saturating_add(25);
+        alerts.push(h.clone());
+    }
 
     json!({
         "collected_at": Utc::now(),
         "risk_score": risk_score.min(100),
         "alerts": alerts,
+        "site_hygiene_findings": hygiene_findings,
         "listening_ports": listening_ports,
         "traffic": traffic,
         "waf_hits": waf_hits,
@@ -598,5 +718,31 @@ tcp LISTEN 0 4096 [::]:80 0.0.0.0:* users:((\"nginx\",pid=789,fd=6))\n";
         assert_eq!(summary.attack_probes.sqli_pattern, 1);
         assert_eq!(summary.top_ips[0].ip, "203.0.113.5");
         assert_eq!(summary.top_ips[0].requests, 3);
+    }
+
+    #[test]
+    fn site_hygiene_detects_exposed_env_and_hardcoded_frontend_keys() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let www = dir.path().join("site_vibeapp/www");
+        let pub_dir = www.join("public");
+        fs::create_dir_all(&pub_dir).unwrap();
+
+        let dotenv = www.join(".env");
+        fs::write(&dotenv, "SECRET=abc\n").unwrap();
+        fs::set_permissions(&dotenv, fs::Permissions::from_mode(0o644)).unwrap();
+
+        fs::write(
+            pub_dir.join("app.js"),
+            "const k = 'AIzaSyFakeExposedKey1234567890';\n",
+        )
+        .unwrap();
+
+        let findings = scan_site_hygiene(dir.path());
+        assert!(findings.iter().any(|f| f.contains(".env") && f.contains("0600")));
+        assert!(findings
+            .iter()
+            .any(|f| f.contains("Google API key") && f.contains("public/app.js")));
+        assert!(findings.iter().all(|f| !f.contains("FakeExposedKey")));
     }
 }

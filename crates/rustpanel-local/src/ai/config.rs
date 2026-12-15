@@ -12,6 +12,7 @@ use uuid::Uuid;
 const CONFIG_FILE: &str = "ai-config.json";
 const MEMORY_FILE: &str = "ai-memory.json";
 const AUDIT_FILE: &str = "ai-audit.json";
+const WATCHDOG_STATE_FILE: &str = "ai-watchdog-state.json";
 const MAX_STATE_BYTES: u64 = 1024 * 1024;
 const MAX_MEMORY_ITEMS: usize = 60;
 const MAX_AUDIT_ITEMS: usize = 120;
@@ -67,6 +68,99 @@ pub struct AiUsage {
     pub requests: u64,
 }
 
+fn default_monthly_token_limit() -> u64 {
+    2_000_000
+}
+
+fn default_interval_secs() -> u64 {
+    180
+}
+fn default_risk_threshold() -> u8 {
+    45
+}
+fn default_cpu_alert() -> u8 {
+    90
+}
+fn default_ram_alert() -> u8 {
+    90
+}
+fn default_disk_alert() -> u8 {
+    85
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WatchdogConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_interval_secs")]
+    pub interval_secs: u64,
+    #[serde(default = "default_risk_threshold")]
+    pub risk_threshold: u8,
+    #[serde(default)]
+    pub auto_block_attackers: bool,
+    #[serde(default)]
+    pub auto_heal_sites: bool,
+    #[serde(default = "default_cpu_alert")]
+    pub cpu_alert_percent: u8,
+    #[serde(default = "default_ram_alert")]
+    pub ram_alert_percent: u8,
+    #[serde(default = "default_disk_alert")]
+    pub disk_alert_percent: u8,
+    #[serde(default)]
+    pub daily_digest_hour_utc: Option<u8>,
+}
+
+impl Default for WatchdogConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_secs: default_interval_secs(),
+            risk_threshold: default_risk_threshold(),
+            auto_block_attackers: false,
+            auto_heal_sites: false,
+            cpu_alert_percent: default_cpu_alert(),
+            ram_alert_percent: default_ram_alert(),
+            disk_alert_percent: default_disk_alert(),
+            daily_digest_hour_utc: None,
+        }
+    }
+}
+
+impl WatchdogConfig {
+    pub fn sanitized(mut self) -> Result<Self, String> {
+        self.interval_secs = self.interval_secs.clamp(60, 3600);
+        self.risk_threshold = self.risk_threshold.clamp(15, 100);
+        self.cpu_alert_percent = self.cpu_alert_percent.clamp(50, 99);
+        self.ram_alert_percent = self.ram_alert_percent.clamp(50, 99);
+        self.disk_alert_percent = self.disk_alert_percent.clamp(50, 99);
+        if let Some(h) = self.daily_digest_hour_utc {
+            if h > 23 {
+                return Err("Giờ gửi báo cáo hằng ngày (UTC) phải từ 0 đến 23.".into());
+            }
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchdogStatus {
+    pub running: bool,
+    pub last_scan_at: Option<DateTime<Utc>>,
+    pub next_scan_at: Option<DateTime<Utc>>,
+    pub last_risk_score: u8,
+    pub last_status: String,
+    pub last_summary: String,
+    pub last_ai_diagnosis: Option<String>,
+    pub total_scans: u64,
+    pub total_ai_wakeups: u64,
+    pub total_auto_blocks: u64,
+    pub total_auto_heals: u64,
+    pub last_digest_date: Option<String>,
+    #[serde(default)]
+    pub recent_findings: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiConfig {
@@ -90,6 +184,10 @@ pub struct AiConfig {
     pub telegram_chat_id: String,
     #[serde(default)]
     pub usage: AiUsage,
+    #[serde(default = "default_monthly_token_limit")]
+    pub monthly_token_limit: u64,
+    #[serde(default)]
+    pub watchdog: WatchdogConfig,
 }
 
 impl Default for AiConfig {
@@ -105,6 +203,8 @@ impl Default for AiConfig {
             telegram_bot_token: String::new(),
             telegram_chat_id: String::new(),
             usage: AiUsage::default(),
+            monthly_token_limit: default_monthly_token_limit(),
+            watchdog: WatchdogConfig::default(),
         }
     }
 }
@@ -134,6 +234,8 @@ pub struct PublicAiConfig {
     pub has_telegram_token: bool,
     pub telegram_chat_id: String,
     pub usage: AiUsage,
+    pub monthly_token_limit: u64,
+    pub watchdog: WatchdogConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -176,6 +278,10 @@ pub struct AiConfigUpdate {
     pub clear_telegram_token: bool,
     #[serde(default)]
     pub telegram_chat_id: String,
+    #[serde(default)]
+    pub monthly_token_limit: Option<u64>,
+    #[serde(default)]
+    pub watchdog: Option<WatchdogConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -336,6 +442,11 @@ pub fn merge_config(existing: &AiConfig, update: AiConfigUpdate) -> Result<AiCon
         });
     }
 
+    let watchdog = match update.watchdog {
+        Some(w) => w.sanitized()?,
+        None => existing.watchdog.clone(),
+    };
+
     Ok(AiConfig {
         enabled: update.enabled,
         mode: update.mode,
@@ -353,6 +464,10 @@ pub fn merge_config(existing: &AiConfig, update: AiConfigUpdate) -> Result<AiCon
         telegram_bot_token,
         telegram_chat_id,
         usage: existing.usage.clone(),
+        monthly_token_limit: update
+            .monthly_token_limit
+            .unwrap_or(existing.monthly_token_limit),
+        watchdog,
     })
 }
 
@@ -382,6 +497,8 @@ pub fn to_public_config(cfg: &AiConfig) -> PublicAiConfig {
         has_telegram_token: !cfg.telegram_bot_token.is_empty(),
         telegram_chat_id: cfg.telegram_chat_id.clone(),
         usage: cfg.usage.clone(),
+        monthly_token_limit: cfg.monthly_token_limit,
+        watchdog: cfg.watchdog.clone(),
     }
 }
 
@@ -523,4 +640,17 @@ pub fn append_audit(
     );
     entries.truncate(MAX_AUDIT_ITEMS);
     let _ = write_json_private(data_dir, AUDIT_FILE, &entries);
+}
+
+pub fn load_watchdog_state(data_dir: &Path) -> WatchdogStatus {
+    let mut st: WatchdogStatus =
+        read_json_private(&data_dir.join(WATCHDOG_STATE_FILE)).unwrap_or_default();
+    if st.last_status.is_empty() {
+        st.last_status = "idle".to_string();
+    }
+    st
+}
+
+pub fn save_watchdog_state(data_dir: &Path, status: &WatchdogStatus) {
+    let _ = write_json_private(data_dir, WATCHDOG_STATE_FILE, status);
 }

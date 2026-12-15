@@ -30,6 +30,14 @@ use uuid::Uuid;
 const DB_PASSWORD_ALPHABET: &[u8] =
     b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%_-";
 
+const AI_FORBIDDEN_PUBLIC_PORTS: &[u16] = &[
+    3306, 5432, 27017, 6379, 11211, 2375, 2376, 9200, 9300, 5672, 9092,
+];
+
+pub fn is_forbidden_ai_public_port(port: u16) -> bool {
+    AI_FORBIDDEN_PUBLIC_PORTS.contains(&port)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionTier {
@@ -337,6 +345,19 @@ impl AiProposedAction {
         }
     }
 
+    /// Only defensive/recovery actions may run unattended in `AiMode::Auto`.
+    /// Config/code/credential/port mutations always remain human-approved 1-click actions.
+    pub fn is_auto_safe(&self) -> bool {
+        matches!(
+            self,
+            Self::FirewallBlockIp { .. }
+                | Self::MalwareScanStart { .. }
+                | Self::RestartSite { .. }
+                | Self::BackupNow { .. }
+                | Self::SaveIncidentNote { .. }
+        )
+    }
+
     pub fn is_confirmed_destructive(&self) -> bool {
         match self {
             Self::DeleteSite { confirm, .. }
@@ -642,12 +663,19 @@ pub fn validate_action(action: &AiProposedAction) -> Result<(), String> {
             execute_up: true,
         }
         .validate(),
-        AiProposedAction::FirewallAllowPort { port, proto, .. } => SecurityOp::FirewallAllowPort {
-            port: *port,
-            proto: *proto,
+        AiProposedAction::FirewallAllowPort { port, proto, .. } => {
+            if is_forbidden_ai_public_port(*port) {
+                return Err(format!(
+                    "AI không được phép mở công khai cổng nội bộ/DB {port}. Nếu thật sự cần, quản trị viên hãy thao tác thủ công."
+                ));
+            }
+            SecurityOp::FirewallAllowPort {
+                port: *port,
+                proto: *proto,
+            }
+            .validate()
+            .map_err(|e| e.to_string())
         }
-        .validate()
-        .map_err(|e| e.to_string()),
         AiProposedAction::FirewallRemovePort { port, proto, .. } => {
             SecurityOp::FirewallRemovePort {
                 port: *port,

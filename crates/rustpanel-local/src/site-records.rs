@@ -244,6 +244,21 @@ pub struct SiteSummary {
     pub updated_at: DateTime<Utc>,
 }
 
+impl SiteSummary {
+    pub(crate) fn last_action_name(&self) -> &'static str {
+        match self.last_action {
+            Action::Create => "create",
+            Action::Redeploy => "redeploy",
+            Action::Update => "update",
+            Action::Delete => "delete",
+            Action::EnableHttps => "enable-https",
+            Action::Start => "start",
+            Action::Stop => "stop",
+            Action::Restart => "restart",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Registry {

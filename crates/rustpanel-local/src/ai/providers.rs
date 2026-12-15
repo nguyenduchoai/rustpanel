@@ -30,18 +30,34 @@ pub struct AiCompletion {
     pub latency_ms: u64,
 }
 
-fn is_provider_usable(p: &AiProviderConfig) -> bool {
-    if !p.enabled {
-        return false;
-    }
-    if !p.api_key.trim().is_empty() {
-        return true;
-    }
-    p.kind == AiProviderKind::Openai
+fn is_local_free_provider(p: &AiProviderConfig) -> bool {
+    p.api_key.trim().is_empty()
+        && p.kind == AiProviderKind::Openai
         && p.base_url
             .as_deref()
             .and_then(|u| Url::parse(u).ok())
             .is_some_and(|u| is_local_http_url(&u))
+}
+
+fn is_provider_usable(p: &AiProviderConfig) -> bool {
+    if !p.enabled {
+        return false;
+    }
+    !p.api_key.trim().is_empty() || is_local_free_provider(p)
+}
+
+pub fn monthly_budget_exceeded(cfg: &AiConfig) -> bool {
+    if cfg.monthly_token_limit == 0 {
+        return false;
+    }
+    let this_month = chrono::Utc::now().format("%Y-%m").to_string();
+    if cfg.usage.month != this_month {
+        return false;
+    }
+    cfg.usage
+        .input_tokens
+        .saturating_add(cfg.usage.output_tokens)
+        >= cfg.monthly_token_limit
 }
 
 pub fn ordered_candidates(cfg: &AiConfig, profile: AiProfile) -> Vec<AiProviderConfig> {
@@ -287,12 +303,21 @@ pub async fn complete_with_failover(
     system_prompt: &str,
     turns: &[ChatTurn],
 ) -> Result<AiCompletion, String> {
-    let candidates = ordered_candidates(cfg, profile);
+    let mut candidates = ordered_candidates(cfg, profile);
     if candidates.is_empty() {
         return Err(
             "Chưa có AI provider nào được bật và có API key hợp lệ. Hãy cấu hình trong mục Trợ lý AI."
                 .into(),
         );
+    }
+    if monthly_budget_exceeded(cfg) {
+        candidates.retain(is_local_free_provider);
+        if candidates.is_empty() {
+            return Err(format!(
+                "Đã chạm hạn mức ngân sách AI tháng này ({} tokens). Hãy tăng 'Hạn mức token/tháng' trong Trợ lý AI & MCP hoặc dùng Ollama nội bộ.",
+                cfg.monthly_token_limit
+            ));
+        }
     }
     let client = http_client()?;
     let mut errors = Vec::new();

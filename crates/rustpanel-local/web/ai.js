@@ -14,8 +14,13 @@
   const deepSelect = byId("ai-deep-select");
   const memoryList = byId("ai-memory-list");
   const auditBody = byId("ai-audit-body");
+  const wdStrip = byId("wd-status-strip");
+  const wdReportBox = byId("wd-report-box");
+  const wdReportTitle = byId("wd-report-title");
+  const wdReportText = byId("wd-report-text");
   const mcpCmdEl = byId("ai-mcp-commands");
   const auditTime = new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "medium" });
+  const wdNotice = (text = "", bad = false) => notice("wd-notice", text, bad);
 
   let aiConfig = null;
   let chatHistory = [];
@@ -379,10 +384,92 @@
     byId("ai-webhook-url").value = aiConfig.alert_webhook_url || "";
     byId("ai-telegram-token").placeholder = aiConfig.has_telegram_token ? "Đã lưu token (bỏ trống để giữ nguyên)" : "123456:ABC-DEF...";
     const u = aiConfig.usage || {};
+    const usedTok = (u.input_tokens || 0) + (u.output_tokens || 0);
+    const limitTok = Number(aiConfig.monthly_token_limit || 0);
+    if (byId("ai-token-limit")) byId("ai-token-limit").value = String(limitTok);
     byId("ai-usage-badge").textContent =
       "Tháng " + (u.month || "hiện tại") + ": " + (u.requests || 0) + " lượt · " +
-      ((u.input_tokens || 0) + (u.output_tokens || 0)) + " tokens";
+      usedTok + (limitTok > 0 ? " / " + limitTok : "") + " tokens";
+    renderWatchdogConfig(aiConfig.watchdog || {});
     renderProviders();
+  }
+
+  function renderWatchdogConfig(w) {
+    if (!byId("wd-enabled")) return;
+    byId("wd-enabled").checked = Boolean(w.enabled);
+    byId("wd-auto-block").checked = Boolean(w.auto_block_attackers);
+    byId("wd-auto-heal").checked = Boolean(w.auto_heal_sites);
+    byId("wd-interval").value = String(w.interval_secs || 180);
+    byId("wd-risk").value = String(w.risk_threshold || 45);
+    byId("wd-cpu").value = String(w.cpu_alert_percent || 90);
+    byId("wd-ram").value = String(w.ram_alert_percent || 90);
+    byId("wd-disk").value = String(w.disk_alert_percent || 85);
+    byId("wd-digest-hour").value = typeof w.daily_digest_hour_utc === "number" ? String(w.daily_digest_hour_utc) : "";
+  }
+
+  function readWatchdogForm() {
+    if (!byId("wd-enabled")) return null;
+    const rawHour = byId("wd-digest-hour").value;
+    return {
+      enabled: byId("wd-enabled").checked,
+      interval_secs: Number(byId("wd-interval").value || 180),
+      risk_threshold: Number(byId("wd-risk").value || 45),
+      auto_block_attackers: byId("wd-auto-block").checked,
+      auto_heal_sites: byId("wd-auto-heal").checked,
+      cpu_alert_percent: Number(byId("wd-cpu").value || 90),
+      ram_alert_percent: Number(byId("wd-ram").value || 90),
+      disk_alert_percent: Number(byId("wd-disk").value || 85),
+      daily_digest_hour_utc: rawHour === "" ? null : Number(rawHour),
+    };
+  }
+
+  function renderWatchdogStatus(cfg, st) {
+    if (!wdStrip) return;
+    wdStrip.replaceChildren();
+    const add = (label, tone, text) => {
+      const chip = document.createElement("div");
+      chip.className = "status-chip";
+      const s = document.createElement("strong");
+      s.textContent = label;
+      const b = document.createElement("span");
+      b.className = "state";
+      b.dataset.tone = tone;
+      b.textContent = text;
+      chip.append(s, b);
+      wdStrip.append(chip);
+    };
+    add("Watchdog 24/7", cfg?.enabled ? "good" : "neutral", cfg?.enabled ? "Đang bật (" + (cfg.interval_secs || 180) + "s)" : "Đang tắt");
+    const tone = st?.last_status === "healthy" ? "good" : st?.last_status === "alert" ? "bad" : st?.last_status === "mitigated" ? "busy" : "neutral";
+    add("Trạng thái", tone, st?.last_summary || "Chưa chạy quét");
+    add("Thống kê", "neutral",
+      (st?.total_scans || 0) + " quét · " +
+      (st?.total_ai_wakeups || 0) + " gọi AI · " +
+      (st?.total_auto_blocks || 0) + " IP chặn · " +
+      (st?.total_auto_heals || 0) + " site hồi sinh");
+    if (st?.last_scan_at) {
+      const dt = new Date(st.last_scan_at);
+      add("Quét cuối", "neutral", Number.isNaN(dt.valueOf()) ? st.last_scan_at : auditTime.format(dt));
+    }
+    if (st?.last_ai_diagnosis || (Array.isArray(st?.recent_findings) && st.recent_findings.length)) {
+      wdReportTitle.textContent = "Kết quả Watchdog gần nhất (Risk: " + (st.last_risk_score || 0) + "/100)";
+      const parts = [];
+      if (Array.isArray(st.recent_findings) && st.recent_findings.length) {
+        parts.push("Phát hiện:\n- " + st.recent_findings.join("\n- "));
+      }
+      if (st.last_ai_diagnosis) parts.push("AI chẩn đoán:\n" + st.last_ai_diagnosis);
+      wdReportText.textContent = parts.join("\n\n");
+      wdReportBox.hidden = false;
+    }
+  }
+
+  async function refreshWatchdog() {
+    if (!session || !wdStrip) return;
+    const active = session;
+    try {
+      const data = await request("ai/watchdog", { active });
+      if (session !== active) return;
+      renderWatchdogStatus(data.config, data.status);
+    } catch {}
   }
 
   async function refreshAiConfig() {
@@ -411,6 +498,8 @@
       telegram_bot_token: byId("ai-telegram-token").value.trim() || null,
       clear_telegram_token: false,
       telegram_chat_id: byId("ai-telegram-chat").value.trim(),
+      monthly_token_limit: byId("ai-token-limit") ? Number(byId("ai-token-limit").value || 0) : null,
+      watchdog: readWatchdogForm(),
     };
     cfgNotice("Đang lưu cấu hình AI…");
     try {
@@ -418,6 +507,7 @@
       if (session !== active) return;
       byId("ai-telegram-token").value = "";
       renderConfig();
+      await refreshWatchdog();
       cfgNotice(messageText || "Đã lưu cấu hình AI & cảnh báo.");
     } catch (e) {
       if (session === active) cfgNotice(e.message, true);
@@ -598,6 +688,64 @@
 
   byId("ai-audit-refresh")?.addEventListener("click", refreshAudit);
 
+  byId("ai-watchdog-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    wdNotice("Đang lưu cấu hình AI Watchdog 24/7…");
+    await saveFullConfig(currentProvidersForUpdate(), "Đã lưu cấu hình AI Watchdog 24/7.");
+    wdNotice("Đã lưu cấu hình AI Watchdog 24/7.");
+  });
+
+  byId("wd-run-btn")?.addEventListener("click", async () => {
+    if (!session) return;
+    const active = session;
+    const btn = byId("wd-run-btn");
+    btn.disabled = true;
+    wdNotice("Đang chạy chu kỳ quét Watchdog (0-token Rust + AI nếu có bất thường)…");
+    try {
+      const res = await request("ai/watchdog/run", { active, body: {} });
+      if (session !== active) return;
+      renderWatchdogStatus(aiConfig?.watchdog || {}, res.status);
+      wdNotice(res.summary || "Đã hoàn tất quét Watchdog.");
+      if (res.ai_diagnosis || (res.findings && res.findings.length)) {
+        wdReportTitle.textContent = "Kết quả quét Watchdog vừa chạy (Risk: " + (res.risk_score || 0) + "/100)";
+        const lines = [];
+        if (res.findings?.length) lines.push("Phát hiện:\n- " + res.findings.join("\n- "));
+        if (res.ai_diagnosis) lines.push("AI chẩn đoán:\n" + res.ai_diagnosis);
+        wdReportText.textContent = lines.join("\n\n");
+        wdReportBox.hidden = false;
+      }
+      await refreshAudit();
+      await refreshMemory();
+    } catch (err) {
+      if (session === active) wdNotice(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  byId("wd-digest-btn")?.addEventListener("click", async () => {
+    if (!session) return;
+    const active = session;
+    const btn = byId("wd-digest-btn");
+    btn.disabled = true;
+    wdNotice("Đang tổng hợp báo cáo sức khoẻ VPS hằng ngày…");
+    try {
+      const res = await request("ai/watchdog/digest", { active, body: {} });
+      if (session !== active) return;
+      renderWatchdogStatus(aiConfig?.watchdog || {}, res.status);
+      wdReportTitle.textContent = "Báo cáo sức khoẻ VPS ngày " + (res.date || "");
+      wdReportText.textContent = res.digest || "";
+      wdReportBox.hidden = false;
+      wdNotice(res.alert_channel_configured
+        ? "Đã tổng hợp và gửi báo cáo tới Telegram / Webhook."
+        : "Đã tổng hợp báo cáo (chưa cấu hình Telegram/Webhook để đẩy ra ngoài).");
+    } catch (err) {
+      if (session === active) wdNotice(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   document.addEventListener("rustpanel-overview-loaded", () => {
     renderMcpSnippet();
     if (!initialLoaded) {
@@ -605,6 +753,7 @@
       refreshAiConfig();
       refreshMemory();
       refreshAudit();
+      refreshWatchdog();
     }
   });
 
@@ -613,6 +762,9 @@
     chatHistory = [];
     messagesEl.replaceChildren();
     if (auditBody) auditBody.replaceChildren();
+    if (wdStrip) wdStrip.replaceChildren();
+    if (wdReportBox) wdReportBox.hidden = true;
+    wdNotice();
     closeDrawer();
     cfgNotice();
   });

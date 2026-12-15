@@ -1049,6 +1049,59 @@ async fn local_modules_enforce_auth_validation_and_dispatch_over_root_socket() {
     .await;
     assert!(audit.as_array().unwrap().len() >= 3);
 
+    // 14b. AI Watchdog 24/7 (enable auto-block with risk_threshold=25 against mock triage risk=30)
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/panel/api/ai/config",
+            &auth_post,
+            Some(json!({
+                "enabled": false,
+                "mode": "guarded",
+                "allow_log_reading": true,
+                "providers": [],
+                "telegram_chat_id": "",
+                "watchdog": {
+                    "enabled": true,
+                    "interval_secs": 120,
+                    "risk_threshold": 25,
+                    "auto_block_attackers": true,
+                    "auto_heal_sites": true,
+                    "cpu_alert_percent": 90,
+                    "ram_alert_percent": 90,
+                    "disk_alert_percent": 85,
+                    "daily_digest_hour_utc": 1
+                }
+            })),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let wd_run = body_json(
+        request(&app, Method::POST, "/panel/api/ai/watchdog/run", &auth_post, Some(json!({}))).await,
+    )
+    .await;
+    assert_eq!(wd_run["ok"], true);
+    assert_eq!(wd_run["risk_score"], 30);
+    assert_eq!(wd_run["status"]["total_auto_blocks"], 1);
+    assert_eq!(wd_run["status"]["last_status"], "mitigated");
+
+    let wd_state = body_json(
+        request(&app, Method::GET, "/panel/api/ai/watchdog", &[("cookie", &cookie)], None).await,
+    )
+    .await;
+    assert_eq!(wd_state["config"]["enabled"], true);
+    assert_eq!(wd_state["status"]["total_scans"], 1);
+
+    let wd_digest = body_json(
+        request(&app, Method::POST, "/panel/api/ai/watchdog/digest", &auth_post, Some(json!({}))).await,
+    )
+    .await;
+    assert_eq!(wd_digest["ok"], true);
+    assert!(wd_digest["digest"].as_str().unwrap().contains("Báo cáo VPS ngày"));
+
     // 15. Built-in Cloudflare Tunnel routes (SSRF rejection, Quick Tunnel, Named Token, Stop, Logs)
     assert_eq!(
         request(

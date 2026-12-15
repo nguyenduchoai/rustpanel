@@ -3,6 +3,7 @@
 pub mod config;
 pub mod providers;
 pub mod tools;
+pub mod watchdog;
 
 use crate::{
     backups::BackupHandle, http_error::ApiError, origin::ManagementOrigin, root_rpc,
@@ -26,6 +27,7 @@ struct AiState {
     root_socket: String,
     backups: BackupHandle,
     origin: Arc<ManagementOrigin>,
+    watchdog: Arc<watchdog::WatchdogRuntime>,
 }
 
 #[derive(Deserialize)]
@@ -87,11 +89,19 @@ pub(crate) fn routes(
     backups: BackupHandle,
     origin: Arc<ManagementOrigin>,
 ) -> Router {
+    let watchdog_rt = watchdog::WatchdogRuntime::new(
+        sites.clone(),
+        root_socket.clone(),
+        backups.clone(),
+        origin.clone(),
+    );
+    watchdog_rt.spawn_background();
     let state = Arc::new(AiState {
         sites,
         root_socket,
         backups,
         origin,
+        watchdog: watchdog_rt,
     });
     Router::new()
         .route("/panel/api/ai/config", get(get_config).post(update_config))
@@ -101,6 +111,9 @@ pub(crate) fn routes(
         .route("/panel/api/ai/execute", post(execute_action))
         .route("/panel/api/ai/execute-batch", post(execute_batch))
         .route("/panel/api/ai/audit", get(list_audit))
+        .route("/panel/api/ai/watchdog", get(get_watchdog))
+        .route("/panel/api/ai/watchdog/run", post(run_watchdog_now))
+        .route("/panel/api/ai/watchdog/digest", post(send_watchdog_digest))
         .route("/panel/api/ai/memory", get(list_memory).post(add_memory))
         .route("/panel/api/ai/memory/{id}/delete", post(delete_memory_item))
         .with_state(state)
@@ -144,6 +157,8 @@ async fn test_provider(
         telegram_bot_token: None,
         clear_telegram_token: false,
         telegram_chat_id: String::new(),
+        monthly_token_limit: None,
+        watchdog: None,
     };
     let merged = config::merge_config(&existing, fake_update)
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
@@ -305,7 +320,7 @@ async fn chat(
 
     if cfg.mode == config::AiMode::Auto {
         for act in parsed.proposed_actions {
-            if act.tier() == tools::ActionTier::Tier1Operational {
+            if act.tier() == tools::ActionTier::Tier1Operational && act.is_auto_safe() {
                 match tools::execute_guarded_action(
                     &st.sites,
                     &st.root_socket,
@@ -321,7 +336,7 @@ async fn chat(
                     Err(err) => auto_executed.push(json!({ "action": act, "ok": false, "error": err })),
                 }
             } else {
-                // Tier-2 destructive actions are NEVER auto-executed.
+                // Config/code/DB/port mutations and Tier-2 destructive actions always wait for Admin approval.
                 remaining_actions.push(act);
             }
         }
@@ -532,6 +547,34 @@ async fn list_audit(
     Ok(Json(entries))
 }
 
+async fn get_watchdog(State(st): State<Arc<AiState>>) -> Result<Json<Value>, ApiError> {
+    let cfg = config::load_config(st.sites.state_dir())
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let status = st.watchdog.snapshot().await;
+    Ok(Json(json!({
+        "config": cfg.watchdog,
+        "status": status,
+    })))
+}
+
+async fn run_watchdog_now(State(st): State<Arc<AiState>>) -> Result<Json<Value>, ApiError> {
+    let report = st
+        .watchdog
+        .run_scan(true)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(report))
+}
+
+async fn send_watchdog_digest(State(st): State<Arc<AiState>>) -> Result<Json<Value>, ApiError> {
+    let report = st
+        .watchdog
+        .send_daily_digest(true)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(report))
+}
+
 async fn list_memory(State(st): State<Arc<AiState>>) -> Result<Json<Vec<config::IncidentNote>>, ApiError> {
     let notes = config::load_memory(st.sites.state_dir())
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -605,6 +648,8 @@ mod tests {
                 telegram_bot_token: Some("123456:ABC-DEF".into()),
                 clear_telegram_token: false,
                 telegram_chat_id: "-10012345".into(),
+                monthly_token_limit: Some(500_000),
+                watchdog: None,
             },
         )
         .unwrap();
@@ -613,6 +658,7 @@ mod tests {
         assert!(pub_view.providers[0].has_api_key);
         assert_eq!(pub_view.providers[0].api_key_hint, "sk-a…9988");
         assert!(pub_view.has_telegram_token);
+        assert_eq!(pub_view.monthly_token_limit, 500_000);
 
         let updated = config::merge_config(
             &initial,
@@ -639,6 +685,8 @@ mod tests {
                 telegram_bot_token: None,
                 clear_telegram_token: false,
                 telegram_chat_id: "-10012345".into(),
+                monthly_token_limit: None,
+                watchdog: None,
             },
         )
         .unwrap();
@@ -677,6 +725,19 @@ mod tests {
             !parsed.proposed_actions[1].is_confirmed_destructive(),
             "LLM must never pre-confirm a Tier-2 destructive action"
         );
+        // AI must not open internal DB/Docker ports publicly
+        assert!(tools::validate_action(&tools::AiProposedAction::FirewallAllowPort {
+            port: 3306,
+            proto: mpn_protocol::FirewallProto::Tcp,
+            reason: "Expose DB".into(),
+        })
+        .is_err());
+        assert!(tools::validate_action(&tools::AiProposedAction::FirewallAllowPort {
+            port: 8080,
+            proto: mpn_protocol::FirewallProto::Tcp,
+            reason: "Open app port".into(),
+        })
+        .is_ok());
     }
 
     #[test]

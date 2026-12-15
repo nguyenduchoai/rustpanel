@@ -6,7 +6,7 @@
 //! contention with `rustpanel-local serve`), routes host operations strictly through `mpn-root`,
 //! enforces explicit `confirm: true` on destructive tools, and logs every write to `ai-audit.json`.
 
-use crate::ai::config::{append_audit, load_audit, load_memory};
+use crate::ai::config::{append_audit, load_audit, load_config, load_memory, load_watchdog_state};
 use crate::ai::tools::generate_strong_password;
 use crate::sites::SiteManager;
 use mpn_agent::{
@@ -140,6 +140,11 @@ fn tool_definitions() -> Value {
         {
             "name": "list_ai_audit",
             "description": "Read recent AI/MCP operational audit entries and VPS incident memory notes.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "watchdog_status",
+            "description": "Read 24/7 AI Watchdog configuration, scan counts, auto-blocks, auto-heals, and recent findings.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
 
@@ -650,6 +655,11 @@ async fn execute_tool(
             let memory = load_memory(data_dir).unwrap_or_default();
             Ok(json!({ "audit": audit, "incident_memory": memory }))
         }
+        "watchdog_status" => {
+            let cfg = load_config(data_dir).unwrap_or_default();
+            let status = load_watchdog_state(data_dir);
+            Ok(json!({ "config": cfg.watchdog, "status": status }))
+        }
 
         // --- Write / Operate tools (audited) ---
         "control_site_service" => {
@@ -984,6 +994,11 @@ async fn execute_tool(
                 .as_u64()
                 .and_then(|p| u16::try_from(p).ok())
                 .ok_or_else(|| "Port không hợp lệ.".to_string())?;
+            if crate::ai::tools::is_forbidden_ai_public_port(port) {
+                return Err(format!(
+                    "MCP từ chối mở công khai cổng nội bộ/DB {port} để tránh lộ cơ sở dữ liệu."
+                ));
+            }
             let proto = parse_proto(args["proto"].as_str())?;
             let op = SecurityOp::FirewallAllowPort { port, proto };
             op.validate().map_err(|e| e.to_string())?;
@@ -1227,7 +1242,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 36);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 37);
 
         let notif = handle_rpc_line(
             dir.path(),
