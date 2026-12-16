@@ -207,6 +207,7 @@ impl Entry {
             },
             imported: self.import_job.is_some(),
             ssl_mode: self.config.ssl_mode.clone(),
+            nginx_options: self.config.nginx_options.clone(),
             memory_mb,
             git_branch,
             spa_fallback,
@@ -229,6 +230,7 @@ pub struct SiteSummary {
     pub root_dir: String,
     pub imported: bool,
     pub ssl_mode: SslMode,
+    pub nginx_options: mpn_protocol::SiteNginxOptions,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_mb: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]

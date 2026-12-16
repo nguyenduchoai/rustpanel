@@ -85,6 +85,25 @@ struct ExtractZipRequest {
     dest_dir: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompressZipRequest {
+    source_paths: Vec<String>,
+    archive_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyEntryRequest {
+    from_path: String,
+    to_path: String,
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+}
+
 pub(crate) fn routes(sites: Arc<SiteManager>, root_socket: String) -> Router {
     let state = Arc::new(FilesState { sites, root_socket });
     Router::new()
@@ -96,6 +115,9 @@ pub(crate) fn routes(sites: Arc<SiteManager>, root_socket: String) -> Router {
             post(upload_file).layer(DefaultBodyLimit::max(36 * 1024 * 1024)),
         )
         .route("/panel/api/sites/{name}/files/extract", post(extract_zip))
+        .route("/panel/api/sites/{name}/files/compress", post(compress_zip))
+        .route("/panel/api/sites/{name}/files/copy", post(copy_entry))
+        .route("/panel/api/sites/{name}/files/search", get(search_files))
         .route("/panel/api/sites/{name}/files/download", get(download_file))
         .route(
             "/panel/api/sites/{name}/file",
@@ -427,4 +449,105 @@ async fn download_file(
         resp.headers_mut().insert(header::CONTENT_DISPOSITION, val);
     }
     Ok(resp)
+}
+
+async fn compress_zip(
+    State(state): State<Arc<FilesState>>,
+    Path(name): Path<String>,
+    body: Result<Json<CompressZipRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(req) = body?;
+    let archive_path = req.archive_path.trim().trim_matches('/').to_string();
+    let source_paths: Vec<String> = req
+        .source_paths
+        .into_iter()
+        .map(|s| s.trim().trim_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if source_paths.is_empty()
+        || !source_paths.iter().all(|p| is_safe_site_relative_file_path(p))
+        || !is_safe_site_relative_file_path(&archive_path)
+        || !archive_path.to_ascii_lowercase().ends_with(".zip")
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Đường dẫn nguồn hoặc tên tệp .zip đích không hợp lệ.",
+        ));
+    }
+    let (owner_id, site) = state.sites.site_config(&name)?;
+    let reply = root_rpc::call(
+        &state.root_socket,
+        &RootRequest::CompressSiteZip {
+            site,
+            source_paths,
+            archive_path,
+            owner_id: Some(owner_id),
+        },
+        120,
+    )
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "message": reply.message,
+        "data": reply.data,
+    })))
+}
+
+async fn copy_entry(
+    State(state): State<Arc<FilesState>>,
+    Path(name): Path<String>,
+    body: Result<Json<CopyEntryRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(req) = body?;
+    let from_path = req.from_path.trim().trim_matches('/').to_string();
+    let to_path = req.to_path.trim().trim_matches('/').to_string();
+    if !is_safe_site_relative_file_path(&from_path) || !is_safe_site_relative_file_path(&to_path) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Đường dẫn sao chép không hợp lệ.",
+        ));
+    }
+    let (owner_id, site) = state.sites.site_config(&name)?;
+    let reply = root_rpc::call(
+        &state.root_socket,
+        &RootRequest::CopySiteEntry {
+            site,
+            from_path,
+            to_path,
+            owner_id: Some(owner_id),
+        },
+        60,
+    )
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "message": reply.message,
+        "data": reply.data,
+    })))
+}
+
+async fn search_files(
+    State(state): State<Arc<FilesState>>,
+    Path(name): Path<String>,
+    Query(query): Query<SearchQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let q = query.q.trim().to_string();
+    if q.is_empty() || q.len() > 80 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Từ khoá tìm kiếm phải dài 1–80 ký tự.",
+        ));
+    }
+    let (owner_id, site) = state.sites.site_config(&name)?;
+    let data = root_rpc::call_data(
+        &state.root_socket,
+        &RootRequest::SearchSiteFiles {
+            site,
+            query: q,
+            owner_id: Some(owner_id),
+        },
+        20,
+    )
+    .await?;
+    Ok(Json(data))
 }

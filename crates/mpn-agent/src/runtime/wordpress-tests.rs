@@ -17,6 +17,7 @@ fn site(runtime: RuntimeConfig) -> SiteConfig {
         speed_boost: false,
         custom_vhost: None,
         waf_mode: WafMode::On,
+        nginx_options: Default::default(),
     }
 }
 fn php(preset: Option<&str>) -> SiteConfig {

@@ -27,6 +27,39 @@ pub struct DockerImageInfo {
     pub size_mb: f32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DockerContainerStats {
+    pub id: String,
+    pub name: String,
+    pub cpu_percent: String,
+    pub mem_usage: String,
+    pub mem_percent: String,
+    pub net_io: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DockerStackInfo {
+    pub name: String,
+    pub compose_path: String,
+    pub running_containers: usize,
+    pub total_containers: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DockerVolumeInfo {
+    pub name: String,
+    pub driver: String,
+    pub mountpoint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DockerNetworkInfo {
+    pub id: String,
+    pub name: String,
+    pub driver: String,
+    pub scope: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DockerEngineStatus {
     pub available: bool,
@@ -60,6 +93,30 @@ pub enum DockerOp {
         #[serde(default)]
         execute_up: bool,
     },
+    ContainerStats,
+    ListStacks,
+    ReadStack {
+        stack_name: String,
+    },
+    RemoveStack {
+        stack_name: String,
+        #[serde(default)]
+        remove_volumes: bool,
+    },
+    PullImage {
+        image: String,
+    },
+    RemoveImage {
+        image_id: String,
+        #[serde(default)]
+        force: bool,
+    },
+    PruneImages,
+    ListVolumes,
+    RemoveVolume {
+        name: String,
+    },
+    ListNetworks,
 }
 
 fn default_docker_logs_tail() -> usize {
@@ -74,10 +131,34 @@ fn is_valid_container_id_str(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+fn is_valid_stack_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 48
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn is_valid_image_ref(image: &str) -> bool {
+    let image = image.trim();
+    !image.is_empty()
+        && image.len() <= 200
+        && !image.starts_with('-')
+        && !image.contains("..")
+        && image
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | ':' | '.' | '_' | '-' | '@'))
+}
+
 impl DockerOp {
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            DockerOp::Inspect { .. } => Ok(()),
+            DockerOp::Inspect { .. }
+            | DockerOp::ContainerStats
+            | DockerOp::ListStacks
+            | DockerOp::PruneImages
+            | DockerOp::ListVolumes
+            | DockerOp::ListNetworks => Ok(()),
             DockerOp::ControlContainer {
                 container_id,
                 action,
@@ -85,7 +166,7 @@ impl DockerOp {
                 if !is_valid_container_id_str(container_id) {
                     return Err("Invalid container_id".to_string());
                 }
-                if !matches!(action.as_str(), "start" | "stop" | "restart") {
+                if !matches!(action.as_str(), "start" | "stop" | "restart" | "remove") {
                     return Err(format!("Unsupported Docker container action: {}", action));
                 }
                 Ok(())
@@ -104,17 +185,36 @@ impl DockerOp {
                 compose_yaml,
                 ..
             } => {
-                if stack_name.is_empty()
-                    || stack_name.len() > 48
-                    || !stack_name
-                        .chars()
-                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-                {
+                if !is_valid_stack_name(stack_name) {
                     return Err(
                         "Invalid stack_name (use 1..=48 lowercase alphanumeric or '-')".to_string(),
                     );
                 }
                 validate_user_compose_security(compose_yaml)
+            }
+            DockerOp::ReadStack { stack_name } | DockerOp::RemoveStack { stack_name, .. } => {
+                if !is_valid_stack_name(stack_name) {
+                    return Err("Tên stack không hợp lệ.".to_string());
+                }
+                Ok(())
+            }
+            DockerOp::PullImage { image } => {
+                if !is_valid_image_ref(image) {
+                    return Err("Tên Docker image không hợp lệ (vd: redis:7-alpine).".to_string());
+                }
+                Ok(())
+            }
+            DockerOp::RemoveImage { image_id, .. } => {
+                if !is_valid_image_ref(image_id) {
+                    return Err("Mã Docker image không hợp lệ.".to_string());
+                }
+                Ok(())
+            }
+            DockerOp::RemoveVolume { name } => {
+                if !is_valid_container_id_str(name) {
+                    return Err("Tên Docker volume không hợp lệ.".to_string());
+                }
+                Ok(())
             }
         }
     }

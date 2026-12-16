@@ -67,6 +67,13 @@ pub enum DatabaseOp {
         engine: DatabaseEngine,
         db_name: String,
     },
+    ImportSql {
+        engine: DatabaseEngine,
+        db_name: String,
+        content_base64: String,
+        #[serde(default)]
+        gzipped: bool,
+    },
 }
 
 pub fn is_valid_db_identifier(s: &str) -> bool {
@@ -184,6 +191,23 @@ impl DatabaseOp {
                 }
                 if *engine == DatabaseEngine::Mongodb {
                     return Err("Xuất tệp .sql hiện hỗ trợ MariaDB / MySQL và PostgreSQL.".into());
+                }
+                Ok(())
+            }
+            DatabaseOp::ImportSql {
+                engine,
+                db_name,
+                content_base64,
+                ..
+            } => {
+                if !is_valid_db_identifier(db_name) {
+                    return Err("Tên database không hợp lệ hoặc thuộc cơ sở dữ liệu hệ thống.".into());
+                }
+                if *engine == DatabaseEngine::Mongodb {
+                    return Err("Nhập tệp .sql/.sql.gz hiện hỗ trợ MariaDB / MySQL và PostgreSQL.".into());
+                }
+                if content_base64.trim().is_empty() || content_base64.len() > 33 * 1024 * 1024 {
+                    return Err("Tệp SQL trống hoặc vượt quá giới hạn 24 MiB.".into());
                 }
                 Ok(())
             }

@@ -21,6 +21,7 @@ mod site_binding;
 pub mod site_files;
 mod site_lifecycle;
 pub mod site_logs;
+pub mod system_tools;
 pub mod telemetry;
 mod web_rollout;
 pub mod tls_pin;
@@ -87,6 +88,7 @@ mod tests {
             speed_boost: true,
             custom_vhost: None,
             waf_mode: mpn_protocol::WafMode::On,
+            nginx_options: Default::default(),
         };
 
         let plan = build_site_plan(&go_site).expect("Go plan should succeed");
@@ -124,6 +126,7 @@ mod tests {
             speed_boost: true,
             custom_vhost: None,
             waf_mode: mpn_protocol::WafMode::On,
+            nginx_options: Default::default(),
         };
 
         let py_plan = build_site_plan(&py_site).expect("Python plan should succeed");
@@ -161,6 +164,7 @@ mod tests {
             speed_boost: true,
             custom_vhost: None,
             waf_mode: mpn_protocol::WafMode::On,
+            nginx_options: Default::default(),
         };
 
         let php_plan = build_site_plan(&php_site).expect("PHP Laravel plan should succeed");
@@ -222,6 +226,7 @@ mod tests {
             speed_boost: true,
             custom_vhost: None,
             waf_mode: mpn_protocol::WafMode::On,
+            nginx_options: Default::default(),
         };
 
         let node_plan = build_site_plan(&node_site).expect("Node build plan should succeed");
@@ -256,6 +261,7 @@ mod tests {
             speed_boost: true,
             custom_vhost: None,
             waf_mode: mpn_protocol::WafMode::On,
+            nginx_options: Default::default(),
         };
 
         let plan = build_site_plan(&go_site).expect("Docker Go plan should succeed");
@@ -289,6 +295,7 @@ mod tests {
             speed_boost: true,
             custom_vhost: None,
             waf_mode: mpn_protocol::WafMode::On,
+            nginx_options: Default::default(),
         };
 
         let php_plan = build_site_plan(&php_site).expect("Docker PHP plan should succeed");
@@ -347,6 +354,7 @@ mod tests {
             speed_boost: false,
             custom_vhost: None,
             waf_mode: WafMode::On,
+            nginx_options: Default::default(),
         };
         let r = call_root(
             &sock,
@@ -471,6 +479,7 @@ mod tests {
             speed_boost: true,
             custom_vhost: None,
             waf_mode: mpn_protocol::WafMode::On,
+            nginx_options: Default::default(),
         };
         let p_plan = build_site_plan(&prebuilt_site).expect("Docker Rust prebuilt plan");
         assert!(p_plan.generated_nginx_vhost.contains("proxy_pass http://127.0.0.1:18088;"));
@@ -503,6 +512,7 @@ mod tests {
             speed_boost: true,
             custom_vhost: None,
             waf_mode: mpn_protocol::WafMode::Off,
+            nginx_options: Default::default(),
         };
         let c_plan = build_site_plan(&cargo_site).expect("Systemd Rust cargo plan");
         assert!(c_plan.steps.iter().any(|s| matches!(

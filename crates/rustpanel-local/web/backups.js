@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  const dialog = byId("backups-dialog");
+  const page = byId("backups");
   const site = byId("backup-site"), profile = byId("backup-profile"), snapshots = byId("backup-snapshot");
   const restore = byId("backup-restore-form"), keys = new Map();
   const when = new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "medium" });
@@ -18,7 +18,7 @@
   const storageSection = byId("backup-storage-section");
 
   let epoch = 0, listRevision = 0, timer, busy = false, storageBusy = false, reading = false;
-  const alive = (view) => view === epoch && dialog.open && session;
+  const alive = (view) => view === epoch && page && !page.hidden && session;
   const msg = (message = "", bad = false) => notice("backup-status", message, bad);
   const storageMsg = (message = "", bad = false) => notice("backup-storage-notice", message, bad);
   const scope = () => ({ site: site.value, profile: profile.value });
@@ -457,22 +457,30 @@
   byId("backup-list").addEventListener("click", loadSnapshots);
   restore.addEventListener("submit", e => { e.preventDefault(); if (snapshots.value) submitJob({ kind: "restore", snapshot: snapshots.value }); });
   byId("backup-schedule-form").addEventListener("submit", e => { e.preventDefault(); updateSchedule({ ...scope(), hour_utc: Number(byId("backup-hour").value) }); });
-  byId("open-backups").addEventListener("click", () => {
-    dialog.showModal();
+  function openBackupsPage() {
+    clearInterval(timer);
     const view = ++epoch;
     updateStorageFormFields();
     msg(); storageMsg();
     if (pwReveal) pwReveal.hidden = true;
     refresh(view);
     refreshStorage(view);
-    timer = setInterval(() => { if (!document.hidden) refresh(view); }, 5000);
-  });
-  dialog.addEventListener("close", () => {
+    timer = setInterval(() => { if (!document.hidden && page && !page.hidden) refresh(view); }, 5000);
+  }
+  function closeBackupsPage() {
     epoch++; clearInterval(timer); reading = busy = storageBusy = false; clearSnapshots();
-    byId("backup-history").replaceChildren(); byId("backup-schedules").replaceChildren();
-    site.replaceChildren(); profile.replaceChildren(); msg(); storageMsg(); setControls();
-    if (pwReveal) pwReveal.hidden = true;
     if (session) document.dispatchEvent(new Event("rustpanel-backups-updated"));
+  }
+  byId("open-backups")?.addEventListener("click", () => {
+    if (typeof window.rustpanelShowView === "function") window.rustpanelShowView("backups");
   });
-  document.addEventListener("rustpanel-session-changed", () => { keys.clear(); if (dialog.open) dialog.close(); });
+  document.addEventListener("rustpanel-view-changed", (ev) => {
+    if (ev.detail?.view === "backups" && session) openBackupsPage();
+    else closeBackupsPage();
+  });
+  document.addEventListener("rustpanel-session-changed", () => {
+    keys.clear();
+    closeBackupsPage();
+    if (session && page && !page.hidden) openBackupsPage();
+  });
 })();

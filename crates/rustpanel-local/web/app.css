@@ -381,3 +381,6 @@ input[type="checkbox"] { width: 18px; height: 18px; flex: none; accent-color: va
 .tunnel-url-row a { font-weight: 650; color: #194d34; }
 .ai-auto-box { padding: 8px 10px; border-radius: 6px; background: #e6f2e8; border: 1px solid #b5d4ba; font-size: .82rem; display: grid; gap: 4px; }
 .ai-result-creds { padding: 8px 10px; border-radius: 6px; background: #fdf5e4; border: 1px solid #e0ba74; font: .8rem/1.45 var(--mono); overflow-wrap: anywhere; }
+.inline-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1; min-width: 220px; }
+.inline-search input { flex: 1; min-width: 180px; }
+.credentials-box pre.log-output { margin-top: 8px; }

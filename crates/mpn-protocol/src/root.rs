@@ -141,6 +141,37 @@ pub enum RootRequest {
         #[serde(default)]
         owner_id: Option<uuid::Uuid>,
     },
+    CompressSiteZip {
+        site: SiteConfig,
+        source_paths: Vec<String>,
+        archive_path: String,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+    },
+    CopySiteEntry {
+        site: SiteConfig,
+        from_path: String,
+        to_path: String,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+    },
+    SearchSiteFiles {
+        site: SiteConfig,
+        query: String,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+    },
+    InstallSiteSsl {
+        site: SiteConfig,
+        cert_pem: String,
+        key_pem: String,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+    },
+    InspectSiteSsl {
+        site_name: String,
+        ssl_mode: crate::SslMode,
+    },
     SiteLogs {
         site: SiteConfig,
         log_kind: SiteLogKind,
@@ -175,6 +206,9 @@ pub enum RootRequest {
     },
     CloudflareTunnel {
         op: crate::cloudflare::CloudflareTunnelOp,
+    },
+    System {
+        op: crate::system::SystemOp,
     },
     UpdateAgent {
         download_url: String,

@@ -243,18 +243,23 @@ pub fn control_docker_container(container_id: &str, action: &str) -> Result<Stri
     if !is_valid_container_ref(container_id) {
         return Err("ID hoặc tên Container không hợp lệ".to_string());
     }
-    if !matches!(action, "start" | "stop" | "restart") {
+    if !matches!(action, "start" | "stop" | "restart" | "remove") {
         return Err(format!("Hành động Docker không hợp lệ: {}", action));
     }
 
     let sock = resolve_docker_socket_path()
         .ok_or_else(|| "Không tìm thấy Docker Engine socket trên máy chủ".to_string())?;
 
-    let uri = format!("/containers/{}/{}", container_id, action);
-    let (status, body) = unix_http_request(&sock, "POST", &uri)?;
+    let (status, body) = if action == "remove" {
+        let uri = format!("/containers/{}?force=1", container_id);
+        unix_http_request(&sock, "DELETE", &uri)?
+    } else {
+        let uri = format!("/containers/{}/{}", container_id, action);
+        unix_http_request(&sock, "POST", &uri)?
+    };
     if (200..=304).contains(&status) {
         Ok(format!(
-            "Đã gửi lệnh `{}` tới container '{}' thành công!",
+            "Đã thực hiện `{}` trên container '{}' thành công!",
             action, container_id
         ))
     } else {
@@ -397,6 +402,223 @@ pub fn execute_docker_op(op: &mpn_protocol::DockerOp) -> Result<serde_json::Valu
                     "compose_path": compose_path,
                 }))
             }
+        }
+        mpn_protocol::DockerOp::ContainerStats => {
+            let out = Command::new(resolve_docker_cli())
+                .args(["stats", "--no-stream", "--format", "{{json .}}"])
+                .output()
+                .map_err(|e| format!("Không chạy được docker stats: {e}"))?;
+            let mut stats = Vec::new();
+            if out.status.success() {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    if let Ok(v) = serde_json::from_str::<Value>(line) {
+                        stats.push(mpn_protocol::DockerContainerStats {
+                            id: v["ID"].as_str().unwrap_or_default().to_string(),
+                            name: v["Name"].as_str().unwrap_or_default().to_string(),
+                            cpu_percent: v["CPUPerc"].as_str().unwrap_or("0.00%").to_string(),
+                            mem_usage: v["MemUsage"].as_str().unwrap_or("0B / 0B").to_string(),
+                            mem_percent: v["MemPerc"].as_str().unwrap_or("0.00%").to_string(),
+                            net_io: v["NetIO"].as_str().unwrap_or("0B / 0B").to_string(),
+                        });
+                    }
+                }
+            }
+            Ok(serde_json::json!({ "stats": stats }))
+        }
+        mpn_protocol::DockerOp::ListStacks => {
+            let data_dir = std::env::var("MPN_DATA_DIR").unwrap_or_else(|_| "./data".to_string());
+            let stacks_root = Path::new(&data_dir).join("stacks");
+            let engine = inspect_docker_engine(false);
+            let mut stacks = Vec::new();
+            if let Ok(entries) = fs::read_dir(&stacks_root) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_dir() {
+                        continue;
+                    }
+                    let compose_path = path.join("docker-compose.yml");
+                    if !compose_path.is_file() {
+                        continue;
+                    }
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let project = format!("mpn-{name}");
+                    let matching: Vec<_> = engine
+                        .containers
+                        .iter()
+                        .filter(|c| c.compose_project.as_deref() == Some(project.as_str()))
+                        .collect();
+                    let running = matching.iter().filter(|c| c.state == "running").count();
+                    stacks.push(mpn_protocol::DockerStackInfo {
+                        name,
+                        compose_path: compose_path.to_string_lossy().to_string(),
+                        running_containers: running,
+                        total_containers: matching.len(),
+                    });
+                }
+            }
+            stacks.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(serde_json::json!({ "stacks": stacks }))
+        }
+        mpn_protocol::DockerOp::ReadStack { stack_name } => {
+            let data_dir = std::env::var("MPN_DATA_DIR").unwrap_or_else(|_| "./data".to_string());
+            let compose_path = format!("{}/stacks/{}/docker-compose.yml", data_dir, stack_name);
+            let yaml = fs::read_to_string(&compose_path)
+                .map_err(|e| format!("Không đọc được stack '{stack_name}': {e}"))?;
+            Ok(serde_json::json!({
+                "stack_name": stack_name,
+                "compose_path": compose_path,
+                "compose_yaml": yaml,
+            }))
+        }
+        mpn_protocol::DockerOp::RemoveStack {
+            stack_name,
+            remove_volumes,
+        } => {
+            let data_dir = std::env::var("MPN_DATA_DIR").unwrap_or_else(|_| "./data".to_string());
+            let stack_dir = format!("{}/stacks/{}", data_dir, stack_name);
+            let compose_path = format!("{}/docker-compose.yml", stack_dir);
+            let project = format!("mpn-{}", stack_name);
+            if Path::new(&compose_path).is_file() {
+                let mut args = vec!["compose", "-p", &project, "-f", &compose_path, "down"];
+                if *remove_volumes {
+                    args.push("-v");
+                }
+                let out = Command::new(resolve_docker_cli())
+                    .args(&args)
+                    .output()
+                    .map_err(|e| format!("Không chạy được docker compose down: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "docker compose down thất bại: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+            }
+            let _ = fs::remove_dir_all(&stack_dir);
+            let fresh = inspect_docker_engine(true);
+            Ok(serde_json::json!({
+                "message": format!("Đã gỡ Compose stack '{stack_name}' thành công."),
+                "docker": fresh,
+            }))
+        }
+        mpn_protocol::DockerOp::PullImage { image } => {
+            let out = Command::new(resolve_docker_cli())
+                .args(["pull", image.trim()])
+                .output()
+                .map_err(|e| format!("Không chạy được docker pull: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "docker pull thất bại: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            let fresh = inspect_docker_engine(true);
+            Ok(serde_json::json!({
+                "message": format!("Đã tải image '{}' thành công.", image.trim()),
+                "docker": fresh,
+            }))
+        }
+        mpn_protocol::DockerOp::RemoveImage { image_id, force } => {
+            let sock = resolve_docker_socket_path()
+                .ok_or_else(|| "Không tìm thấy Docker Engine socket".to_string())?;
+            let uri = format!(
+                "/images/{}?force={}",
+                image_id.trim(),
+                if *force { "1" } else { "0" }
+            );
+            let (status, body) = unix_http_request(&sock, "DELETE", &uri)?;
+            if !(200..=299).contains(&status) {
+                return Err(format!(
+                    "Xoá image thất bại (HTTP {status}): {}",
+                    String::from_utf8_lossy(&body)
+                ));
+            }
+            let fresh = inspect_docker_engine(true);
+            Ok(serde_json::json!({
+                "message": format!("Đã xoá image '{}'.", image_id.trim()),
+                "docker": fresh,
+            }))
+        }
+        mpn_protocol::DockerOp::PruneImages => {
+            let out = Command::new(resolve_docker_cli())
+                .args(["image", "prune", "-f"])
+                .output()
+                .map_err(|e| format!("Không chạy được docker image prune: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "docker image prune thất bại: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            let fresh = inspect_docker_engine(true);
+            Ok(serde_json::json!({
+                "message": String::from_utf8_lossy(&out.stdout).trim().to_string(),
+                "docker": fresh,
+            }))
+        }
+        mpn_protocol::DockerOp::ListVolumes => {
+            let sock = resolve_docker_socket_path()
+                .ok_or_else(|| "Không tìm thấy Docker Engine socket".to_string())?;
+            let (status, body) = unix_http_request(&sock, "GET", "/volumes")?;
+            let mut volumes = Vec::new();
+            if status == 200 {
+                if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                    if let Some(arr) = v["Volumes"].as_array() {
+                        for item in arr {
+                            volumes.push(mpn_protocol::DockerVolumeInfo {
+                                name: item["Name"].as_str().unwrap_or_default().to_string(),
+                                driver: item["Driver"].as_str().unwrap_or("local").to_string(),
+                                mountpoint: item["Mountpoint"]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            volumes.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(serde_json::json!({ "volumes": volumes }))
+        }
+        mpn_protocol::DockerOp::RemoveVolume { name } => {
+            let sock = resolve_docker_socket_path()
+                .ok_or_else(|| "Không tìm thấy Docker Engine socket".to_string())?;
+            let uri = format!("/volumes/{}", name.trim());
+            let (status, body) = unix_http_request(&sock, "DELETE", &uri)?;
+            if !(200..=299).contains(&status) {
+                return Err(format!(
+                    "Xoá volume thất bại (HTTP {status}): {}",
+                    String::from_utf8_lossy(&body)
+                ));
+            }
+            Ok(serde_json::json!({
+                "message": format!("Đã xoá Docker volume '{}'.", name.trim()),
+            }))
+        }
+        mpn_protocol::DockerOp::ListNetworks => {
+            let sock = resolve_docker_socket_path()
+                .ok_or_else(|| "Không tìm thấy Docker Engine socket".to_string())?;
+            let (status, body) = unix_http_request(&sock, "GET", "/networks")?;
+            let mut networks = Vec::new();
+            if status == 200 {
+                if let Ok(Value::Array(arr)) = serde_json::from_slice::<Value>(&body) {
+                    for item in arr {
+                        networks.push(mpn_protocol::DockerNetworkInfo {
+                            id: item["Id"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .chars()
+                                .take(12)
+                                .collect(),
+                            name: item["Name"].as_str().unwrap_or_default().to_string(),
+                            driver: item["Driver"].as_str().unwrap_or_default().to_string(),
+                            scope: item["Scope"].as_str().unwrap_or_default().to_string(),
+                        });
+                    }
+                }
+            }
+            networks.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(serde_json::json!({ "networks": networks }))
         }
     }
 }

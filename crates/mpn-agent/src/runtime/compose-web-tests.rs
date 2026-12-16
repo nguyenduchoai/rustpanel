@@ -15,6 +15,7 @@ fn manifests(runtime: RuntimeConfig) -> (String, String) {
         speed_boost: false,
         custom_vhost: None,
         waf_mode: WafMode::Off,
+        nginx_options: Default::default(),
     };
     let web = WebService {
         service: "app-blue",

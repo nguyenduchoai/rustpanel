@@ -3,10 +3,25 @@ use mpn_protocol::NodeTelemetry;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Mutex;
+use std::time::Instant;
+
+struct IoSnapshot {
+    at: Instant,
+    net_rx: u64,
+    net_tx: u64,
+    disk_read_bytes: u64,
+    disk_write_bytes: u64,
+}
+
+static LAST_IO: Mutex<Option<IoSnapshot>> = Mutex::new(None);
 
 pub fn collect_local_telemetry() -> NodeTelemetry {
     let (load_avg_1m, cpu_usage_percent) = get_load_and_cpu();
+    let load3 = crate::system_tools::collect_load_avg();
     let (ram_used_mb, ram_total_mb) = get_ram_mb();
+    let swap = crate::system_tools::collect_swap_summary();
+    let (net_rx_kb_s, net_tx_kb_s, disk_read_kb_s, disk_write_kb_s) = sample_io_rates();
     let (disk_used_gb, disk_total_gb) = get_disk_gb();
     let (os_distro, kernel_version) = get_os_and_kernel();
     let uptime_seconds = get_uptime_seconds();
@@ -23,6 +38,14 @@ pub fn collect_local_telemetry() -> NodeTelemetry {
         disk_used_gb,
         disk_total_gb,
         load_avg_1m,
+        load_avg_5m: load3[1],
+        load_avg_15m: load3[2],
+        swap_used_mb: swap.used_mb,
+        swap_total_mb: swap.total_mb,
+        net_rx_kb_s,
+        net_tx_kb_s,
+        disk_read_kb_s,
+        disk_write_kb_s,
         os_distro,
         arch: std::env::consts::ARCH.to_string(),
         kernel_version,
@@ -32,6 +55,91 @@ pub fn collect_local_telemetry() -> NodeTelemetry {
         security: Some(crate::security::collect_security_posture()),
         timestamp: Utc::now(),
     }
+}
+
+fn read_linux_io_counters() -> (u64, u64, u64, u64) {
+    if !cfg!(target_os = "linux") {
+        return (0, 0, 0, 0);
+    }
+    let mut net_rx = 0u64;
+    let mut net_tx = 0u64;
+    if let Ok(text) = fs::read_to_string("/proc/net/dev") {
+        for line in text.lines().skip(2) {
+            let Some((iface, rest)) = line.split_once(':') else {
+                continue;
+            };
+            let iface = iface.trim();
+            if iface == "lo" || iface.starts_with("veth") || iface.starts_with("docker") {
+                continue;
+            }
+            let cols: Vec<u64> = rest
+                .split_whitespace()
+                .filter_map(|s| s.parse::<u64>().ok())
+                .collect();
+            if cols.len() >= 9 {
+                net_rx = net_rx.saturating_add(cols[0]);
+                net_tx = net_tx.saturating_add(cols[8]);
+            }
+        }
+    }
+    let mut disk_read_sectors = 0u64;
+    let mut disk_write_sectors = 0u64;
+    if let Ok(text) = fs::read_to_string("/proc/diskstats") {
+        for line in text.lines() {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.len() < 10 {
+                continue;
+            }
+            let name = cols[2];
+            let is_whole_disk = (name.starts_with("sd") || name.starts_with("vd") || name.starts_with("xvd"))
+                && !name.ends_with(|c: char| c.is_ascii_digit())
+                || (name.starts_with("nvme") && !name.contains('p'));
+            if !is_whole_disk {
+                continue;
+            }
+            disk_read_sectors = disk_read_sectors.saturating_add(cols[5].parse().unwrap_or(0));
+            disk_write_sectors = disk_write_sectors.saturating_add(cols[9].parse().unwrap_or(0));
+        }
+    }
+    (
+        net_rx,
+        net_tx,
+        disk_read_sectors.saturating_mul(512),
+        disk_write_sectors.saturating_mul(512),
+    )
+}
+
+fn sample_io_rates() -> (f32, f32, f32, f32) {
+    let (net_rx, net_tx, disk_r, disk_w) = read_linux_io_counters();
+    let now = Instant::now();
+    let mut guard = LAST_IO.lock().unwrap_or_else(|p| p.into_inner());
+    let rates = if let Some(prev) = guard.as_ref() {
+        let secs = now.duration_since(prev.at).as_secs_f64();
+        if secs >= 0.5 {
+            let rate = |curr: u64, old: u64| -> f32 {
+                let kb = curr.saturating_sub(old) as f64 / 1024.0 / secs;
+                round_1(kb.max(0.0) as f32)
+            };
+            (
+                rate(net_rx, prev.net_rx),
+                rate(net_tx, prev.net_tx),
+                rate(disk_r, prev.disk_read_bytes),
+                rate(disk_w, prev.disk_write_bytes),
+            )
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        }
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+    *guard = Some(IoSnapshot {
+        at: now,
+        net_rx,
+        net_tx,
+        disk_read_bytes: disk_r,
+        disk_write_bytes: disk_w,
+    });
+    rates
 }
 
 fn round_1(v: f32) -> f32 {

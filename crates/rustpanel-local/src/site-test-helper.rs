@@ -32,6 +32,7 @@ pub(super) fn site(name: &str, host: &str, port: u16) -> SiteConfig {
         speed_boost: false,
         custom_vhost: None,
         waf_mode: WafMode::Off,
+        nginx_options: Default::default(),
     }
 }
 

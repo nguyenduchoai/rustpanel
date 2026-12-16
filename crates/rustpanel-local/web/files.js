@@ -141,6 +141,162 @@
     }
   }
 
+  async function compressEntry(item) {
+    if (!session || !siteSelect.value || busy) return;
+    const base = item.name.replace(/\.zip$/i, "");
+    const defaultArchive = currentDir ? `${currentDir}/${base}.zip` : `${base}.zip`;
+    const archivePath = window.prompt("Nhập tên tệp .zip đầu ra:", defaultArchive);
+    if (!archivePath || !archivePath.trim()) return;
+    const active = session;
+    const site = siteSelect.value;
+    setBusy(true);
+    msg("Đang nén " + item.rel_path + "…");
+    try {
+      const res = await request("sites/" + encodeURIComponent(site) + "/files/compress", {
+        active,
+        body: { source_paths: [item.rel_path], archive_path: archivePath.trim() },
+      });
+      if (session !== active) return;
+      msg(res.message || "Đã nén tệp ZIP.");
+      await loadDir(currentDir);
+    } catch (e) {
+      if (session === active) msg(e.message, true);
+    } finally {
+      if (session === active) setBusy(false);
+    }
+  }
+
+  async function copyEntry(item) {
+    if (!session || !siteSelect.value || busy) return;
+    const suggested = item.rel_path + ".copy";
+    const dest = window.prompt("Sao chép '" + item.rel_path + "' tới đường dẫn mới:", suggested);
+    if (!dest || dest.trim() === item.rel_path) return;
+    const active = session;
+    const site = siteSelect.value;
+    setBusy(true);
+    msg("Đang sao chép…");
+    try {
+      const res = await request("sites/" + encodeURIComponent(site) + "/files/copy", {
+        active,
+        body: { from_path: item.rel_path, to_path: dest.trim() },
+      });
+      if (session !== active) return;
+      msg(res.message || "Đã sao chép.");
+      await loadDir(currentDir);
+    } catch (e) {
+      if (session === active) msg(e.message, true);
+    } finally {
+      if (session === active) setBusy(false);
+    }
+  }
+
+  async function searchSiteFiles(query) {
+    if (!session || !siteSelect.value || busy) return;
+    const active = session;
+    const site = siteSelect.value;
+    setBusy(true);
+    msg("Đang tìm '" + query + "'…");
+    try {
+      const data = await request(
+        "sites/" + encodeURIComponent(site) + "/files/search?q=" + encodeURIComponent(query),
+        { active },
+      );
+      if (session !== active || siteSelect.value !== site) return;
+      const entries = Array.isArray(data.entries) ? data.entries : [];
+      renderEntryList(entries, false, true);
+      const clearBtn = byId("files-search-clear");
+      if (clearBtn) clearBtn.hidden = false;
+      msg(`Tìm thấy ${entries.length} kết quả cho "${query}".`);
+    } catch (e) {
+      if (session === active) msg(e.message, true);
+    } finally {
+      if (session === active) setBusy(false);
+    }
+  }
+
+  function renderEntryList(entries, showParent, showRelPath) {
+    listEl.replaceChildren();
+    if (showParent && currentDir) {
+      const parent = currentDir.includes("/") ? currentDir.slice(0, currentDir.lastIndexOf("/")) : "";
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "file-item-btn";
+      const label = document.createElement("span");
+      label.textContent = "↩ .. (Thư mục cha)";
+      btn.append(label);
+      btn.addEventListener("click", () => loadDir(parent));
+      li.append(btn);
+      listEl.append(li);
+    }
+    for (const item of entries) {
+      const li = document.createElement("li");
+      li.className = "file-row-wrap";
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "file-item-btn";
+      if (!item.is_dir && pathInput.value === item.rel_path) btn.classList.add("active");
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = (item.is_dir ? "📁 " : "📄 ") + (showRelPath ? item.rel_path : item.name);
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "file-item-meta";
+      metaSpan.textContent = item.is_dir ? item.mode : formatBytes(item.size) + " · " + item.mode;
+      btn.append(nameSpan, metaSpan);
+      btn.addEventListener("click", () => {
+        if (item.is_dir) loadDir(item.rel_path);
+        else openFile(item.rel_path, item.mode);
+      });
+
+      const acts = document.createElement("div");
+      acts.className = "file-item-actions";
+      if (!item.is_dir && item.name.toLowerCase().endsWith(".zip")) {
+        const uz = document.createElement("button");
+        uz.type = "button";
+        uz.className = "button primary btn-sm";
+        uz.textContent = "Giải nén";
+        uz.addEventListener("click", () => extractZip(item.rel_path));
+        acts.append(uz);
+      } else {
+        const zp = document.createElement("button");
+        zp.type = "button";
+        zp.className = "button secondary btn-sm";
+        zp.textContent = "Nén ZIP";
+        zp.addEventListener("click", () => compressEntry(item));
+        acts.append(zp);
+      }
+      if (!item.is_dir) {
+        const dl = document.createElement("button");
+        dl.type = "button";
+        dl.className = "button secondary btn-sm";
+        dl.textContent = "Tải";
+        dl.title = "Tải tệp xuống";
+        dl.addEventListener("click", () => downloadEntry(item));
+        acts.append(dl);
+      }
+      const cp = document.createElement("button");
+      cp.type = "button";
+      cp.className = "button secondary btn-sm";
+      cp.textContent = "Chép";
+      cp.addEventListener("click", () => copyEntry(item));
+      const rn = document.createElement("button");
+      rn.type = "button";
+      rn.className = "button secondary btn-sm";
+      rn.textContent = "Đổi tên";
+      rn.addEventListener("click", () => renameEntry(item));
+      acts.append(cp, rn);
+
+      li.append(btn, acts);
+      listEl.append(li);
+    }
+    emptyEl.hidden = entries.length > 0 || (showParent && Boolean(currentDir));
+    if (!emptyEl.hidden) {
+      emptyEl.textContent = showRelPath
+        ? "Không tìm thấy tệp nào khớp từ khoá."
+        : "Thư mục này đang trống. Bấm \"Upload tệp / ZIP\" để tải mã nguồn lên.";
+    }
+  }
+
   function downloadEntry(item) {
     if (!session || !siteSelect.value) return;
     const url = "/panel/api/sites/" + encodeURIComponent(siteSelect.value) + "/files/download?path=" + encodeURIComponent(item.rel_path);
@@ -172,70 +328,9 @@
       const data = await request(url, { active });
       if (session !== active || siteSelect.value !== site) return;
       const entries = Array.isArray(data.entries) ? data.entries : [];
-      listEl.replaceChildren();
-      if (dir) {
-        const parent = dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : "";
-        const li = document.createElement("li");
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "file-item-btn";
-        const label = document.createElement("span");
-        label.textContent = "↩ .. (Thư mục cha)";
-        btn.append(label);
-        btn.addEventListener("click", () => loadDir(parent));
-        li.append(btn);
-        listEl.append(li);
-      }
-      for (const item of entries) {
-        const li = document.createElement("li");
-        li.className = "file-row-wrap";
-
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "file-item-btn";
-        if (!item.is_dir && pathInput.value === item.rel_path) btn.classList.add("active");
-        const nameSpan = document.createElement("span");
-        nameSpan.textContent = (item.is_dir ? "📁 " : "📄 ") + item.name;
-        const metaSpan = document.createElement("span");
-        metaSpan.className = "file-item-meta";
-        metaSpan.textContent = item.is_dir ? item.mode : formatBytes(item.size) + " · " + item.mode;
-        btn.append(nameSpan, metaSpan);
-        btn.addEventListener("click", () => {
-          if (item.is_dir) loadDir(item.rel_path);
-          else openFile(item.rel_path, item.mode);
-        });
-
-        const acts = document.createElement("div");
-        acts.className = "file-item-actions";
-        if (!item.is_dir && item.name.toLowerCase().endsWith(".zip")) {
-          const uz = document.createElement("button");
-          uz.type = "button";
-          uz.className = "button primary btn-sm";
-          uz.textContent = "Giải nén";
-          uz.addEventListener("click", () => extractZip(item.rel_path));
-          acts.append(uz);
-        }
-        if (!item.is_dir) {
-          const dl = document.createElement("button");
-          dl.type = "button";
-          dl.className = "button secondary btn-sm";
-          dl.textContent = "Tải";
-          dl.title = "Tải tệp xuống";
-          dl.addEventListener("click", () => downloadEntry(item));
-          acts.append(dl);
-        }
-        const rn = document.createElement("button");
-        rn.type = "button";
-        rn.className = "button secondary btn-sm";
-        rn.textContent = "Đổi tên";
-        rn.addEventListener("click", () => renameEntry(item));
-        acts.append(rn);
-
-        li.append(btn, acts);
-        listEl.append(li);
-      }
-      emptyEl.hidden = entries.length > 0 || Boolean(dir);
-      if (emptyEl.hidden === false) emptyEl.textContent = "Thư mục này đang trống. Bấm \"Upload tệp / ZIP\" để tải mã nguồn lên.";
+      const clearBtn = byId("files-search-clear");
+      if (clearBtn) clearBtn.hidden = true;
+      renderEntryList(entries, true, false);
     } catch (e) {
       if (session === active) msg(e.message, true);
     } finally {
@@ -394,6 +489,15 @@
     resetEditor(false);
     pathInput.value = "";
     loadDir("");
+  });
+  byId("files-search-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const q = byId("files-search-input")?.value.trim();
+    if (q) searchSiteFiles(q);
+  });
+  byId("files-search-clear")?.addEventListener("click", () => {
+    if (byId("files-search-input")) byId("files-search-input").value = "";
+    loadDir(currentDir);
   });
   byId("files-refresh-btn").addEventListener("click", () => loadDir(currentDir));
   byId("files-new-btn").addEventListener("click", () => {

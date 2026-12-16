@@ -25,6 +25,7 @@ fn source() -> Source {
             },
             ssl_mode: SslMode::None,
             waf_mode: WafMode::Off,
+            nginx_options: Default::default(),
             speed_boost: false,
             custom_vhost: None,
         },

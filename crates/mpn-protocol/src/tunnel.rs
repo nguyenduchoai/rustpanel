@@ -14,6 +14,22 @@ pub struct NodeTelemetry {
     pub disk_used_gb: f32,
     pub disk_total_gb: f32,
     pub load_avg_1m: f32,
+    #[serde(default)]
+    pub load_avg_5m: f32,
+    #[serde(default)]
+    pub load_avg_15m: f32,
+    #[serde(default)]
+    pub swap_used_mb: u64,
+    #[serde(default)]
+    pub swap_total_mb: u64,
+    #[serde(default)]
+    pub net_rx_kb_s: f32,
+    #[serde(default)]
+    pub net_tx_kb_s: f32,
+    #[serde(default)]
+    pub disk_read_kb_s: f32,
+    #[serde(default)]
+    pub disk_write_kb_s: f32,
     pub os_distro: String,
     pub arch: String,
     pub kernel_version: String,

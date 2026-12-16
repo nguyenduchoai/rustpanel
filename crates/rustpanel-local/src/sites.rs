@@ -504,6 +504,7 @@ pub struct SiteUpdatePatch {
     pub spa_fallback: Option<bool>,
     pub pass_websocket: Option<bool>,
     pub git_branch: Option<String>,
+    pub nginx_options: Option<mpn_protocol::SiteNginxOptions>,
 }
 
 fn apply_site_patch(candidate: &mut SiteConfig, patch: &SiteUpdatePatch) -> Result<(), SiteError> {
@@ -524,17 +525,12 @@ fn apply_site_patch(candidate: &mut SiteConfig, patch: &SiteUpdatePatch) -> Resu
         candidate.hostnames = normalized;
     }
     if let Some(ssl_mode) = &patch.ssl_mode {
-        match ssl_mode {
-            mpn_protocol::SslMode::None | mpn_protocol::SslMode::LetsEncrypt => {
-                candidate.ssl_mode = ssl_mode.clone();
-            }
-            mpn_protocol::SslMode::Custom => {
-                return Err(SiteError::new(
-                    400,
-                    "Chế độ chứng chỉ tuỳ chỉnh chưa hỗ trợ chỉnh sửa từ giao diện này.",
-                ));
-            }
-        }
+        candidate.ssl_mode = ssl_mode.clone();
+    }
+    if let Some(opts) = &patch.nginx_options {
+        mpn_protocol::site::validate_nginx_options(opts)
+            .map_err(|e| SiteError::new(400, e.to_string()))?;
+        candidate.nginx_options = opts.clone();
     }
     if let Some(mem) = patch.memory_mb {
         match &mut candidate.runtime {

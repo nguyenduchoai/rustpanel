@@ -99,7 +99,7 @@ function showLogin(message = "") {
   selected = null;
   creating = false;
   haveOverview = false;
-  for (const dialog of [createDialog, manageDialog, siteLogsDialog, siteEditDialog, siteDeleteDialog]) if (dialog && dialog.open) dialog.close();
+  for (const dialog of [createDialog, manageDialog, siteLogsDialog, siteEditDialog, siteDeleteDialog, byId("site-ssl-dialog"), byId("site-env-dialog")]) if (dialog && dialog.open) dialog.close();
   sites.clear(); rows.clear(); busySites.clear(); retryKeys.clear();
   byId("site-list").replaceChildren();
   resetCreate();
@@ -229,6 +229,22 @@ function renderTelemetry(data, helperOnline) {
   }
   byId("os-fact").textContent = os;
   byId("uptime-fact").textContent = uptime;
+  const loadEl = byId("load-fact");
+  if (loadEl) {
+    loadEl.textContent = validNumber(load)
+      ? `Load: ${number.format(load)} / ${number.format(data.load_avg_5m || 0)} / ${number.format(data.load_avg_15m || 0)}`
+      : "";
+  }
+  const swapEl = byId("swap-fact");
+  if (swapEl) {
+    swapEl.textContent = validNumber(data.swap_total_mb) && data.swap_total_mb > 0
+      ? `Swap: ${memory(data.swap_used_mb || 0)} / ${memory(data.swap_total_mb)}`
+      : "Swap: 0 MiB";
+  }
+  const ioEl = byId("io-fact");
+  if (ioEl) {
+    ioEl.textContent = `Net ↓${number.format(data.net_rx_kb_s || 0)} ↑${number.format(data.net_tx_kb_s || 0)} KB/s · Disk R ${number.format(data.disk_read_kb_s || 0)} / W ${number.format(data.disk_write_kb_s || 0)} KB/s`;
+  }
   byId("machine-facts").hidden = !os && !uptime;
 }
 
@@ -584,9 +600,44 @@ function updateDetails() {
   const logsBtn = byId("manage-logs-btn");
   if (logsBtn) logsBtn.disabled = !session;
   const editBtn = byId("manage-edit-btn");
-  if (editBtn) editBtn.disabled = isBusy || firstDeployFailed || site.ssl_mode === "custom";
+  if (editBtn) editBtn.disabled = isBusy || firstDeployFailed;
+  const sslBtn = byId("manage-ssl-btn");
+  if (sslBtn) sslBtn.disabled = isBusy || firstDeployFailed;
   const deleteBtn = byId("manage-delete-btn");
   if (deleteBtn) deleteBtn.disabled = busySites.has(selected) || ["pending", "unknown"].includes(site.status);
+  loadSiteSslFact(site);
+}
+
+let lastSslFactKey = "";
+async function loadSiteSslFact(site) {
+  const el = byId("manage-ssl-fact");
+  if (!el || !session) return;
+  if (site.ssl_mode === "none") {
+    el.textContent = "Chưa bật HTTPS (HTTP)";
+    lastSslFactKey = "";
+    return;
+  }
+  const key = site.name + ":" + site.ssl_mode;
+  if (lastSslFactKey === key) return;
+  lastSslFactKey = key;
+  el.textContent = "Đang kiểm tra hạn SSL…";
+  const active = session;
+  try {
+    const info = await request("sites/" + encodeURIComponent(site.name) + "/ssl", { active });
+    if (session !== active || selected !== site.name) return;
+    if (!info.has_cert) {
+      el.textContent = site.ssl_mode === "custom" ? "Chứng chỉ tuỳ chỉnh (chưa tải lên)" : "Let's Encrypt (đang chờ cấp)";
+      return;
+    }
+    const modeTxt = site.ssl_mode === "custom" ? "SSL Tuỳ chỉnh" : "Let's Encrypt";
+    if (typeof info.days_remaining === "number") {
+      el.textContent = `${modeTxt} · còn ${info.days_remaining} ngày (${info.not_after || ""})`;
+    } else {
+      el.textContent = `${modeTxt} · ${info.not_after || "Đang hoạt động"}`;
+    }
+  } catch {
+    if (selected === site.name) el.textContent = site.ssl_mode === "custom" ? "SSL Tuỳ chỉnh" : "Let's Encrypt";
+  }
 }
 
 function fieldset(id, visible) {
@@ -627,6 +678,7 @@ function resetCreate() {
   byId("create-form").reset();
   for (const input of byId("create-form").querySelectorAll("input")) input.setCustomValidity("");
   byId("tls-hint").hidden = true;
+  if (byId("create-db-wrap")) byId("create-db-wrap").hidden = true;
   configureForm();
 }
 
@@ -704,6 +756,8 @@ byId("create-form").addEventListener("submit", async (event) => {
   if (creating || !session) return;
   const payload = siteConfig();
   if (!payload) return;
+  const wantDb = Boolean(byId("create-with-db")?.checked);
+  const dbEngine = byId("create-db-engine")?.value || "mariadb";
   const active = session;
   creating = true;
   byId("create-fields").inert = true;
@@ -714,11 +768,30 @@ byId("create-form").addEventListener("submit", async (event) => {
     const summary = await writeSite("sites", payload, active);
     if (session !== active) return;
     postResult(summary, active);
+    let dbBanner = "";
+    if (wantDb) {
+      try {
+        const cleanSlug = payload.name.replaceAll("-", "_").replace(/[^a-z0-9_]/g, "");
+        const dbName = ("db_" + cleanSlug).slice(0, 48);
+        const dbUser = ("u_" + cleanSlug).slice(0, 48);
+        const dbRes = await request("databases", {
+          active,
+          body: { engine: dbEngine, db_name: dbName, username: dbUser, password: null },
+        });
+        dbBanner = ` Đã tạo DB (${dbRes.engine}): ${dbRes.db_name} | User: ${dbRes.username} | Pass: ${dbRes.password}`;
+      } catch (dbErr) {
+        dbBanner = ` (Tạo DB kèm thất bại: ${dbErr.message})`;
+      }
+    }
     const wasOpen = createDialog.open;
     if (wasOpen) createDialog.close();
     resetCreate();
-    if (wasOpen) openDetails(summary.name);
-    else notice("dashboard-status", "Đã nhận kết quả tạo website " + summary.name + ".");
+    if (wasOpen) {
+      openDetails(summary.name);
+      if (dbBanner) notice("manage-notice", "Tạo website thành công." + dbBanner);
+    } else {
+      notice("dashboard-status", "Đã nhận kết quả tạo website " + summary.name + "." + dbBanner);
+    }
   } catch (error) {
     if (session === active) notice(createDialog.open ? "create-notice" : "dashboard-status", error.message, true);
   } finally {
@@ -850,6 +923,50 @@ byId("site-logs-refresh")?.addEventListener("click", () => {
   if (name && session) loadSiteLogs(name);
 });
 
+const siteSslDialog = byId("site-ssl-dialog");
+byId("manage-ssl-btn")?.addEventListener("click", () => {
+  if (!selected || !session || !siteSslDialog) return;
+  siteSslDialog.dataset.site = selected;
+  byId("site-ssl-title").textContent = "Chứng chỉ SSL tuỳ chỉnh · " + selected;
+  byId("site-ssl-form").reset();
+  byId("site-ssl-activate").checked = true;
+  notice("site-ssl-notice");
+  siteSslDialog.showModal();
+});
+byId("site-ssl-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = siteSslDialog?.dataset.site;
+  if (!name || !session) return;
+  const active = session;
+  const btn = byId("site-ssl-submit");
+  btn.disabled = true;
+  notice("site-ssl-notice", "Đang kiểm tra cặp chứng chỉ OpenSSL và cài đặt…");
+  try {
+    const res = await request("sites/" + encodeURIComponent(name) + "/ssl/custom", {
+      active,
+      body: {
+        cert_pem: byId("site-ssl-cert").value,
+        key_pem: byId("site-ssl-key").value,
+        activate: byId("site-ssl-activate").checked,
+      },
+    });
+    if (session !== active) return;
+    lastSslFactKey = "";
+    if (res.site) postResult(res.site, active);
+    siteSslDialog.close();
+    notice("manage-notice", res.message || "Đã cài chứng chỉ SSL tuỳ chỉnh thành công.");
+  } catch (err) {
+    if (session === active) notice("site-ssl-notice", err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+byId("create-with-db")?.addEventListener("change", () => {
+  const wrap = byId("create-db-wrap");
+  if (wrap) wrap.hidden = !byId("create-with-db").checked;
+});
+
 byId("manage-edit-btn")?.addEventListener("click", () => {
   if (!selected) return;
   const site = sites.get(selected);
@@ -857,7 +974,16 @@ byId("manage-edit-btn")?.addEventListener("click", () => {
   siteEditDialog.dataset.site = site.name;
   byId("site-edit-title").textContent = "Sửa cấu hình · " + site.name;
   byId("edit-hostnames").value = (site.hostnames || [site.hostname]).join("\n");
-  byId("edit-ssl").value = site.ssl_mode === "lets_encrypt" ? "lets_encrypt" : "none";
+  byId("edit-ssl").value = ["none", "lets_encrypt", "custom"].includes(site.ssl_mode) ? site.ssl_mode : "none";
+
+  const opts = site.nginx_options || {};
+  if (byId("edit-rewrite")) byId("edit-rewrite").value = opts.rewrite_preset || "";
+  if (byId("edit-redirect")) byId("edit-redirect").value = opts.redirect_host || "";
+  if (byId("edit-max-upload")) byId("edit-max-upload").value = String(opts.max_upload_mb || 64);
+  if (byId("edit-extra-proxy")) {
+    const lines = (opts.extra_proxy_paths || []).map((r) => `${r.path} ${r.upstream_url}${r.pass_websocket ? " ws" : ""}`);
+    byId("edit-extra-proxy").value = lines.join("\n");
+  }
 
   const hasMemory = typeof site.memory_mb === "number";
   byId("edit-memory-wrap").hidden = !hasMemory;
@@ -893,7 +1019,36 @@ byId("site-edit-form")?.addEventListener("submit", async (event) => {
     return checked(hostInput, false, "Nhập từ 1 đến 10 tên miền hợp lệ.");
   }
   hostInput.setCustomValidity("");
-  const patch = { hostnames: hosts, ssl_mode: byId("edit-ssl").value };
+
+  const extraLines = (byId("edit-extra-proxy")?.value || "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const extra_proxy_paths = [];
+  for (const line of extraLines) {
+    const parts = line.split(/\s+/);
+    if (parts.length < 2) {
+      notice("site-edit-notice", "Mỗi dòng Reverse Proxy phụ cần dạng: /api/ http://127.0.0.1:8000", true);
+      return;
+    }
+    extra_proxy_paths.push({
+      path: parts[0],
+      upstream_url: parts[1],
+      pass_websocket: parts[2] === "ws" || parts[2] === "websocket",
+    });
+  }
+
+  const maxUploadRaw = Number(byId("edit-max-upload")?.value || 64);
+  const patch = {
+    hostnames: hosts,
+    ssl_mode: byId("edit-ssl").value,
+    nginx_options: {
+      rewrite_preset: byId("edit-rewrite")?.value || null,
+      redirect_host: byId("edit-redirect")?.value || null,
+      max_upload_mb: Number.isFinite(maxUploadRaw) ? maxUploadRaw : 64,
+      extra_proxy_paths,
+    },
+  };
   if (!byId("edit-memory").disabled) patch.memory_mb = Number(byId("edit-memory").value);
   if (!byId("edit-branch").disabled) patch.git_branch = byId("edit-branch").value.trim();
   if (!byId("edit-spa").disabled) patch.spa_fallback = byId("edit-spa").checked;
@@ -1076,7 +1231,7 @@ for (const host of document.querySelectorAll(".host-value")) host.textContent = 
   }
 
   byId("overview-open-backups")?.addEventListener("click", () => {
-    byId("open-backups")?.click();
+    showView("backups");
   });
 
   window.addEventListener("hashchange", () => {

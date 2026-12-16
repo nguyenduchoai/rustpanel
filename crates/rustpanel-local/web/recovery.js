@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  const dialog = byId("backups-dialog"), form = byId("recovery-form");
+  const page = byId("backups"), form = byId("recovery-form");
   const profile = byId("backup-profile"), picker = byId("recovery-source"), read = byId("recovery-read");
   const message = (text = "", failed = false) => notice("recovery-status", text, failed);
   let snapshots = [], version = 0, origin = "", keys = new Map();
@@ -19,7 +19,7 @@
     read.disabled = true; message("Đang đọc kho đã chọn…");
     try {
       const result = await request("backups/recovery/" + encodeURIComponent(name), { active });
-      if (current !== version || !dialog.open || active !== session || name !== profile.value) return;
+      if (current !== version || !page || page.hidden || active !== session || name !== profile.value) return;
       origin = name; snapshots = result.filter(s => s.full_site !== false);
       for (const s of snapshots) picker.add(new Option(s.site + " · " + new Date(s.time).toLocaleString("vi-VN") + " · " + s.id.slice(0,12), s.id));
       form.hidden = !snapshots.length; select();
@@ -50,6 +50,6 @@
     } finally { button.disabled = false; }
   });
   profile.addEventListener("change", reset);
-  dialog.addEventListener("close", reset);
+  document.addEventListener("rustpanel-view-changed", (ev) => { if (ev.detail?.view !== "backups") reset(); });
   document.addEventListener("rustpanel-session-changed", () => { keys.clear(); reset(); });
 })();

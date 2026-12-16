@@ -321,6 +321,12 @@ async fn local_modules_enforce_auth_validation_and_dispatch_over_root_socket() {
                             "sql": "-- rustpanel dump\n"
                         })),
                     },
+                    DatabaseOp::ImportSql { db_name, .. } => RootResponse {
+                        ok: true,
+                        message: format!("Imported into {db_name}"),
+                        logs: vec![],
+                        data: Some(json!({"ok": true, "db_name": db_name, "imported_bytes": 18})),
+                    },
                 },
                 RootRequest::Cron { op } => match op {
                     CronOp::List => RootResponse {
@@ -372,6 +378,66 @@ async fn local_modules_enforce_auth_validation_and_dispatch_over_root_socket() {
                         message: "ok".into(),
                         logs: vec![],
                         data: Some(json!({"message": format!("Deployed {stack_name}")})),
+                    },
+                    DockerOp::ListStacks => RootResponse {
+                        ok: true,
+                        message: "ok".into(),
+                        logs: vec![],
+                        data: Some(json!({"stacks": []})),
+                    },
+                    DockerOp::ContainerStats => RootResponse {
+                        ok: true,
+                        message: "ok".into(),
+                        logs: vec![],
+                        data: Some(json!({"stats": []})),
+                    },
+                    DockerOp::ListVolumes => RootResponse {
+                        ok: true,
+                        message: "ok".into(),
+                        logs: vec![],
+                        data: Some(json!({"volumes": []})),
+                    },
+                    DockerOp::ListNetworks => RootResponse {
+                        ok: true,
+                        message: "ok".into(),
+                        logs: vec![],
+                        data: Some(json!({"networks": []})),
+                    },
+                    DockerOp::ReadStack { stack_name } => RootResponse {
+                        ok: true,
+                        message: "ok".into(),
+                        logs: vec![],
+                        data: Some(json!({"stack_name": stack_name, "compose_yaml": "services: {}\n"})),
+                    },
+                    DockerOp::RemoveStack { stack_name, .. } => RootResponse {
+                        ok: true,
+                        message: format!("Removed {stack_name}"),
+                        logs: vec![],
+                        data: Some(json!({"message": format!("Removed {stack_name}")})),
+                    },
+                    DockerOp::PullImage { image } => RootResponse {
+                        ok: true,
+                        message: format!("Pulled {image}"),
+                        logs: vec![],
+                        data: Some(json!({"message": format!("Pulled {image}")})),
+                    },
+                    DockerOp::RemoveImage { image_id, .. } => RootResponse {
+                        ok: true,
+                        message: format!("Removed {image_id}"),
+                        logs: vec![],
+                        data: Some(json!({"message": format!("Removed {image_id}")})),
+                    },
+                    DockerOp::PruneImages => RootResponse {
+                        ok: true,
+                        message: "Pruned".into(),
+                        logs: vec![],
+                        data: Some(json!({"message": "Pruned"})),
+                    },
+                    DockerOp::RemoveVolume { name } => RootResponse {
+                        ok: true,
+                        message: format!("Removed {name}"),
+                        logs: vec![],
+                        data: Some(json!({"message": format!("Removed {name}")})),
                     },
                     DockerOp::Inspect { .. } => RootResponse::ok("ok"),
                 },

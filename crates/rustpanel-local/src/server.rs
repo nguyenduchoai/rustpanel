@@ -315,6 +315,84 @@ async fn site_logs(
     })))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallCustomSslBody {
+    cert_pem: String,
+    key_pem: String,
+    #[serde(default = "default_true")]
+    activate: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn site_ssl_status(
+    State(ops): State<Arc<Operations>>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Path(name) =
+        path.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Đường dẫn không hợp lệ."))?;
+    let (_, site) = ops.sites.site_config(&name)?;
+    let data = root_rpc::call_data(
+        &ops.root_socket,
+        &RootRequest::InspectSiteSsl {
+            site_name: site.name,
+            ssl_mode: site.ssl_mode,
+        },
+        10,
+    )
+    .await?;
+    Ok(Json(data))
+}
+
+async fn install_site_custom_ssl(
+    State(ops): State<Arc<Operations>>,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+    body: Result<Json<InstallCustomSslBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Path(name) =
+        path.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Đường dẫn không hợp lệ."))?;
+    let Json(req) = body?;
+    let (owner_id, site) = ops.sites.site_config(&name)?;
+    let data = root_rpc::call_data(
+        &ops.root_socket,
+        &RootRequest::InstallSiteSsl {
+            site,
+            cert_pem: req.cert_pem,
+            key_pem: req.key_pem,
+            owner_id: Some(owner_id),
+        },
+        20,
+    )
+    .await?;
+    let mut summary = None;
+    if req.activate {
+        let patch = SiteUpdatePatch {
+            hostnames: None,
+            ssl_mode: Some(mpn_protocol::SslMode::Custom),
+            memory_mb: None,
+            spa_fallback: None,
+            pass_websocket: None,
+            git_branch: None,
+            nginx_options: None,
+        };
+        summary = Some(
+            ops.sites
+                .update(&name, patch, idempotency_key(&headers)?)
+                .await?,
+        );
+    }
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": data.get("message").and_then(|m| m.as_str()).unwrap_or("Đã cài chứng chỉ SSL tuỳ chỉnh."),
+        "ssl": data.get("ssl"),
+        "site": summary,
+    })))
+}
+
 async fn site_action(
     State(ops): State<Arc<Operations>>,
     headers: HeaderMap,
@@ -371,6 +449,11 @@ pub fn router(
                 .route("/panel/api/overview", get(overview))
                 .route("/panel/api/sites", post(create_site))
                 .route("/panel/api/sites/{name}/logs", get(site_logs))
+                .route("/panel/api/sites/{name}/ssl", get(site_ssl_status))
+                .route(
+                    "/panel/api/sites/{name}/ssl/custom",
+                    post(install_site_custom_ssl).layer(DefaultBodyLimit::max(256 * 1024)),
+                )
                 .route("/panel/api/sites/{name}/update", post(update_site))
                 .route("/panel/api/sites/{name}/delete", post(delete_site))
                 .route("/panel/api/sites/{name}/{action}", post(site_action))
@@ -382,6 +465,8 @@ pub fn router(
         .merge(crate::databases::routes(root_socket.clone()))
         .merge(crate::cron::routes(root_socket.clone()))
         .merge(crate::docker::routes(root_socket.clone()))
+        .merge(crate::apps::routes(root_socket.clone()))
+        .merge(crate::system::routes(root_socket.clone()))
         .merge(crate::security::routes(root_socket.clone()))
         .merge(crate::runtimes::routes(root_socket.clone()))
         .merge(crate::tunnel::routes(
@@ -524,6 +609,24 @@ pub fn router(
             }),
         )
         .route(
+            "/panel/assets/apps.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/apps.js"),
+                )
+            }),
+        )
+        .route(
+            "/panel/assets/system.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/system.js"),
+                )
+            }),
+        )
+        .route(
             "/panel/assets/app.css",
             get(|| async {
                 (
@@ -571,6 +674,14 @@ mod history_tests {
             disk_used_gb: disk_used,
             disk_total_gb: disk_total,
             load_avg_1m: 0.5,
+            load_avg_5m: 0.4,
+            load_avg_15m: 0.3,
+            swap_used_mb: 0,
+            swap_total_mb: 0,
+            net_rx_kb_s: 0.0,
+            net_tx_kb_s: 0.0,
+            disk_read_kb_s: 0.0,
+            disk_write_kb_s: 0.0,
             os_distro: "Debian 12".into(),
             arch: "aarch64".into(),
             kernel_version: "6.1".into(),

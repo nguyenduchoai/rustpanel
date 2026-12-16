@@ -112,7 +112,13 @@
           a.click();
           a.remove();
         });
-        wrap.append(dumpBtn);
+        const impBtn = document.createElement("button");
+        impBtn.type = "button";
+        impBtn.className = "button secondary btn-sm";
+        impBtn.textContent = "Nhập SQL";
+        impBtn.disabled = busy;
+        impBtn.addEventListener("click", () => startImportSql(db));
+        wrap.append(dumpBtn, impBtn);
       }
 
       const pwBtn = document.createElement("button");
@@ -242,6 +248,73 @@
     } finally {
       busy = false;
       byId("db-create-submit").disabled = false;
+    }
+  });
+
+  const importInput = byId("db-import-input");
+  let importTarget = null;
+
+  function startImportSql(db) {
+    if (!session || busy || !importInput) return;
+    importTarget = db;
+    importInput.value = "";
+    importInput.click();
+  }
+
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || "");
+        const comma = res.indexOf(",");
+        resolve(comma >= 0 ? res.slice(comma + 1) : res);
+      };
+      reader.onerror = () => reject(new Error("Không đọc được tệp " + file.name));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  importInput?.addEventListener("change", async () => {
+    const file = importInput.files?.[0];
+    const target = importTarget;
+    importTarget = null;
+    if (!file || !target || !session || busy) return;
+    if (file.size > 24 * 1024 * 1024) {
+      msg("Tệp SQL vượt quá giới hạn 24 MiB.", true);
+      return;
+    }
+    if (!window.confirm(`Nhập tệp '${file.name}' vào database '${target.name}' (${target.engine})? Dữ liệu hiện có có thể bị ghi đè.`)) {
+      return;
+    }
+    const active = session;
+    busy = true;
+    msg(`Đang nhập ${file.name} vào ${target.name}…`);
+    try {
+      const content_base64 = await fileToBase64(file);
+      const res = await request("databases/import", {
+        active,
+        body: {
+          engine: target.engine,
+          db_name: target.name,
+          content_base64,
+          gzipped: file.name.toLowerCase().endsWith(".gz"),
+        },
+      });
+      if (session !== active) return;
+      msg(res.message || "Đã nhập tệp SQL thành công.");
+      await refreshDatabases();
+    } catch (err) {
+      if (session === active) msg(err.message, true);
+    } finally {
+      busy = false;
+    }
+  });
+
+  byId("db-open-adminer")?.addEventListener("click", () => {
+    if (typeof window.rustpanelOpenAppInstall === "function") {
+      window.rustpanelOpenAppInstall("adminer");
+    } else if (typeof window.rustpanelShowView === "function") {
+      window.rustpanelShowView("apps");
     }
   });
 

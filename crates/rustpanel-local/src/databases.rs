@@ -47,6 +47,16 @@ struct ResetPasswordRequest {
     db_name: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportSqlRequest {
+    engine: DatabaseEngine,
+    db_name: String,
+    content_base64: String,
+    #[serde(default)]
+    gzipped: bool,
+}
+
 fn generate_password(len: usize) -> Result<String, ApiError> {
     let rng = SystemRandom::new();
     let mut bytes = vec![0u8; len];
@@ -71,6 +81,10 @@ pub(crate) fn routes(root_socket: String) -> Router {
         .route("/panel/api/databases", get(overview).post(create_database))
         .route("/panel/api/databases/delete", post(delete_database))
         .route("/panel/api/databases/password", post(reset_password))
+        .route(
+            "/panel/api/databases/import",
+            post(import_sql).layer(axum::extract::DefaultBodyLimit::max(36 * 1024 * 1024)),
+        )
         .route(
             "/panel/api/databases/{engine}/{db_name}/dump",
             get(dump_database),
@@ -201,4 +215,21 @@ async fn dump_database(
         resp.headers_mut().insert(header::CONTENT_DISPOSITION, val);
     }
     Ok(resp)
+}
+
+async fn import_sql(
+    State(socket): State<Arc<String>>,
+    body: Result<Json<ImportSqlRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(req) = body?;
+    let op = DatabaseOp::ImportSql {
+        engine: req.engine,
+        db_name: req.db_name.trim().to_string(),
+        content_base64: req.content_base64,
+        gzipped: req.gzipped,
+    };
+    op.validate()
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    let data = root_rpc::call_data(&socket, &RootRequest::Database { op }, 180).await?;
+    Ok(Json(data))
 }

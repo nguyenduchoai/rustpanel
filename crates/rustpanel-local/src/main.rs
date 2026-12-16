@@ -1,4 +1,5 @@
 mod ai;
+mod apps;
 mod auth;
 mod backups;
 mod cookies;
@@ -20,6 +21,7 @@ mod security;
 mod server;
 mod settings;
 mod sites;
+mod system;
 mod tunnel;
 
 #[cfg(test)]

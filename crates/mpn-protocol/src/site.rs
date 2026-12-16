@@ -292,6 +292,30 @@ pub enum SslMode {
     Custom,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProxyPathRule {
+    pub path: String,
+    pub upstream_url: String,
+    #[serde(default)]
+    pub pass_websocket: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SiteNginxOptions {
+    /// Preset URL Rewrite an toàn: "", "wordpress", "laravel", "spa", "php_clean"
+    #[serde(default)]
+    pub rewrite_preset: Option<String>,
+    /// Điều hướng tên miền 301: "", "to_www", "to_non_www"
+    #[serde(default)]
+    pub redirect_host: Option<String>,
+    /// Giới hạn dung lượng upload Nginx (client_max_body_size, 1..=512 MiB)
+    #[serde(default)]
+    pub max_upload_mb: Option<u16>,
+    /// Reverse proxy bổ sung theo đường dẫn (vd: `/api/` -> `http://127.0.0.1:8000`)
+    #[serde(default)]
+    pub extra_proxy_paths: Vec<ProxyPathRule>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SiteConfig {
     /// Định danh site (vd: `crm-api`, `landing-page`)
@@ -319,6 +343,9 @@ pub struct SiteConfig {
     /// Web Application Firewall (ModSecurity + OWASP CRS) cho site
     #[serde(default)]
     pub waf_mode: WafMode,
+    /// Tùy chọn Nginx an toàn có cấu trúc (URL Rewrite, 301 www, max upload, multi-path reverse proxy)
+    #[serde(default)]
+    pub nginx_options: SiteNginxOptions,
 }
 
 impl SiteConfig {
@@ -394,6 +421,7 @@ impl SiteConfig {
                 validate_custom_vhost(custom)?;
             }
         }
+        validate_nginx_options(&self.nginx_options)?;
 
         match &self.runtime {
             RuntimeConfig::Static { .. } => {}
@@ -821,6 +849,66 @@ fn validate_env_vars(env_vars: &BTreeMap<String, String>) -> Result<(), Validati
         if v.contains('\n') || v.contains('\r') || v.contains('\0') {
             return Err(ValidationError::InvalidEnvKey(k.clone()));
         }
+    }
+    Ok(())
+}
+
+pub fn validate_nginx_options(opts: &SiteNginxOptions) -> Result<(), ValidationError> {
+    if let Some(preset) = opts.rewrite_preset.as_deref() {
+        if !matches!(
+            preset,
+            "" | "none" | "wordpress" | "laravel" | "spa" | "php_clean"
+        ) {
+            return Err(ValidationError::UnsafeCustomVhost(format!(
+                "rewrite_preset không hỗ trợ: {preset}"
+            )));
+        }
+    }
+    if let Some(redir) = opts.redirect_host.as_deref() {
+        if !matches!(redir, "" | "none" | "to_www" | "to_non_www") {
+            return Err(ValidationError::UnsafeCustomVhost(format!(
+                "redirect_host không hỗ trợ: {redir}"
+            )));
+        }
+    }
+    if let Some(mb) = opts.max_upload_mb {
+        if !(1..=512).contains(&mb) {
+            return Err(ValidationError::UnsafeCustomVhost(
+                "max_upload_mb phải nằm trong khoảng 1..=512 MiB".into(),
+            ));
+        }
+    }
+    if opts.extra_proxy_paths.len() > 12 {
+        return Err(ValidationError::UnsafeCustomVhost(
+            "Tối đa 12 luật reverse proxy theo đường dẫn".into(),
+        ));
+    }
+    for rule in &opts.extra_proxy_paths {
+        let p = rule.path.trim();
+        if p.len() < 2
+            || p.len() > 128
+            || !p.starts_with('/')
+            || p.contains("..")
+            || p.starts_with("/.well-known")
+            || !p
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/_.-".contains(&b))
+        {
+            return Err(ValidationError::UnsafeCustomVhost(format!(
+                "Đường dẫn reverse proxy không hợp lệ: {}",
+                rule.path
+            )));
+        }
+        let Some(port_str) = rule.upstream_url.strip_prefix("http://127.0.0.1:") else {
+            return Err(ValidationError::InvalidUpstream(rule.upstream_url.clone()));
+        };
+        let port: u16 = port_str
+            .parse()
+            .map_err(|_| ValidationError::InvalidUpstream(rule.upstream_url.clone()))?;
+        if port_str != port.to_string() {
+            return Err(ValidationError::InvalidUpstream(rule.upstream_url.clone()));
+        }
+        validate_internal_port(port)?;
     }
     Ok(())
 }

@@ -633,6 +633,109 @@ pub fn execute_database_op(op: &DatabaseOp, real: bool) -> Result<serde_json::Va
             engine: DatabaseEngine::Mongodb,
             ..
         } => Err("Xuất tệp .sql hiện hỗ trợ MariaDB / MySQL và PostgreSQL.".into()),
+        DatabaseOp::ImportSql {
+            engine,
+            db_name,
+            content_base64,
+            gzipped,
+        } => {
+            let raw = crate::site_files::decode_base64(content_base64)?;
+            const MAX_RAW: usize = 24 * 1024 * 1024;
+            const MAX_UNZIPPED: usize = 128 * 1024 * 1024;
+            if raw.is_empty() || raw.len() > MAX_RAW {
+                return Err("Tệp SQL trống hoặc vượt quá giới hạn 24 MiB.".into());
+            }
+            let sql_bytes = if *gzipped || (raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b) {
+                let mut child = Command::new("python3")
+                    .args([
+                        "-c",
+                        "import gzip, io, sys; data = sys.stdin.buffer.read(); out = gzip.GzipFile(fileobj=io.BytesIO(data)).read(134217729); sys.exit('Tệp .sql.gz sau giải nén vượt 128 MiB') if len(out) > 134217728 else sys.stdout.buffer.write(out)",
+                    ])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("Không giải nén được .sql.gz: {e}"))?;
+                if let Some(mut sin) = child.stdin.take() {
+                    let _ = sin.write_all(&raw);
+                }
+                let out = child
+                    .wait_with_output()
+                    .map_err(|e| format!("Lỗi đọc kết quả giải nén: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "Giải nén .sql.gz thất bại: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+                if out.stdout.len() > MAX_UNZIPPED {
+                    return Err("Tệp .sql sau giải nén vượt 128 MiB.".into());
+                }
+                out.stdout
+            } else {
+                raw
+            };
+
+            match engine {
+                DatabaseEngine::Mariadb => {
+                    let bin = find_mariadb_cli()
+                        .ok_or_else(|| "MariaDB/MySQL chưa cài trên VPS.".to_string())?;
+                    let mut child = Command::new(&bin)
+                        .args(["--batch", db_name])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .map_err(|e| format!("Không chạy được {bin}: {e}"))?;
+                    if let Some(mut sin) = child.stdin.take() {
+                        let _ = sin.write_all(&sql_bytes);
+                    }
+                    let out = child
+                        .wait_with_output()
+                        .map_err(|e| format!("Lỗi nhập SQL MariaDB: {e}"))?;
+                    if !out.status.success() {
+                        return Err(format!(
+                            "Nhập SQL vào MariaDB `{db_name}` thất bại: {}",
+                            String::from_utf8_lossy(&out.stderr).trim()
+                        ));
+                    }
+                }
+                DatabaseEngine::Postgres => {
+                    if crate::security::find_binary("psql").is_none() {
+                        return Err("PostgreSQL (psql) chưa cài trên VPS.".into());
+                    }
+                    let mut child = Command::new("runuser")
+                        .args(["-u", "postgres", "--", "psql", "-v", "ON_ERROR_STOP=1", "-d", db_name])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .map_err(|e| format!("Không chạy được psql: {e}"))?;
+                    if let Some(mut sin) = child.stdin.take() {
+                        let _ = sin.write_all(&sql_bytes);
+                    }
+                    let out = child
+                        .wait_with_output()
+                        .map_err(|e| format!("Lỗi nhập SQL PostgreSQL: {e}"))?;
+                    if !out.status.success() {
+                        return Err(format!(
+                            "Nhập SQL vào PostgreSQL `{db_name}` thất bại: {}",
+                            String::from_utf8_lossy(&out.stderr).trim()
+                        ));
+                    }
+                }
+                DatabaseEngine::Mongodb => {
+                    return Err("Nhập tệp .sql/.sql.gz hiện hỗ trợ MariaDB / MySQL và PostgreSQL.".into());
+                }
+            }
+            Ok(serde_json::json!({
+                "ok": true,
+                "engine": engine,
+                "db_name": db_name,
+                "imported_bytes": sql_bytes.len(),
+                "message": format!("Đã nhập thành công {} bytes SQL vào database `{db_name}`.", sql_bytes.len()),
+            }))
+        }
     }
 }
 

@@ -59,5 +59,6 @@ pub(super) fn site(name: &str, item: &SourceSite, https: bool) -> Result<SiteCon
         speed_boost: false,
         custom_vhost: None,
         waf_mode: Default::default(),
+        nginx_options: Default::default(),
     })
 }

@@ -9,7 +9,11 @@ Cài 1 lệnh trên Debian/Ubuntu là dùng ngay độc lập, không phụ thu�
 ## RustPanel giúp bạn giải quyết điều gì?
 
 - **Tiết kiệm tối đa tài nguyên VPS**: Viết bằng Rust nên phần panel chỉ tốn khoảng **12 MB RAM**, chạy mượt ngay cả trên VPS giá rẻ 512 MB – 1 GB RAM để nhường bộ nhớ cho website và cơ sở dữ liệu của bạn.
-- **Đầy đủ tính năng vận hành hằng ngày (quen tay như aaPanel)**: Tạo website **Upload / ZIP không cần Git** hoặc từ Git (Static, PHP/WordPress/Laravel, Node.js, Python, Go, Rust, Reverse Proxy + HTTPS), **Quản lý Tệp** có Upload/Giải nén `.zip`/Tạo thư mục/Đổi tên/Tải xuống, chỉnh `.env` 1-click, **MariaDB / PostgreSQL / MongoDB** (kèm tải dump `.sql`), điều khiển dịch vụ Start/Stop/Restart/Log 1-click, Docker & Compose, Cron, bảng Luật Tường lửa & Fail2ban, và chuyển site 1-click từ aaPanel / CyberPanel.
+- **Trải nghiệm quen tay như aaPanel & 1Panel nhưng siêu nhẹ**:
+  - **App Store 1-click (kiểu 1Panel)**: cài nhanh **WordPress, n8n, Adminer (Web SQL), Redis, Uptime Kuma, MinIO, Ghost, Open WebUI** với cấu hình an toàn (`127.0.0.1`, tự sinh mật khẩu).
+  - **Quản lý Website trọn vẹn (kiểu aaPanel)**: tạo site **Upload/ZIP không cần Git** hoặc từ Git, tích **tạo sẵn Database kèm website**, **SSL tuỳ chỉnh (Cloudflare Origin / Wildcard)** + xem **ngày hết hạn SSL**, **URL Rewrite presets** (WordPress, Laravel, SPA, PHP Clean), điều hướng `www` 301, giới hạn upload Nginx và **Reverse Proxy phụ theo đường dẫn** (`/api/` → cổng nội bộ).
+  - **Quản lý Tệp & Database khép kín**: Upload / Giải nén / **Nén `.zip`** / **Sao chép** / Đổi tên / **Tìm kiếm tệp**, chỉnh `.env` 1-click; quản lý **MariaDB / PostgreSQL / MongoDB** có **Xuất & Nhập `.sql` / `.sql.gz`** + mở **Adminer Web SQL** 1-click.
+  - **Docker 4 tab (kiểu 1Panel) & Hệ thống**: theo dõi **CPU/RAM từng Container**, sửa/gỡ **Compose Stacks**, Pull/Prune **Images**, quản lý **Volumes/Networks**; xem **Network/Disk I/O**, **Top Processes** (dừng tiến trình an toàn), bật **Swap RAM 1-click**, đổi **Múi giờ Việt Nam** và quản lý **SSH Keys / Port**.
 - **Đưa máy tính / Mini PC ở nhà ra Internet dễ dàng**: Tích hợp sẵn **Cloudflare Tunnel** (Quick Tunnel không cần tài khoản hoặc Named Tunnel gắn tên miền riêng) — chạy web tại nhà sau NAT/CGNAT mà **không cần IP tĩnh, không cần mở port router**.
 - **AI Watchdog 24/7 canh máy hộ bạn — 0 đồng token lúc rảnh**: Lớp canh gác bằng Rust tự theo dõi tải hệ thống, log tấn công, lộ tệp `.env` / API key trong thư mục public và tình trạng website. Khi máy bình yên tốn **0 token AI**; khi có sự cố mới đánh thức AI (Claude, GPT, Gemini hoặc Ollama miễn phí), tự chặn IP tấn công, tự khởi động lại site bị treo và báo ngay qua **Telegram / Webhook**.
 - **Kết nối thẳng với Claude Code, Cursor, Codex qua MCP (38 công cụ)**: Cho AI hỗ trợ triển khai, đọc log sửa lỗi, cấu hình bảo mật mà **không cần giao quyền SSH shell tự do**, mọi thao tác ghi đều được lưu vào **AI Audit Log** và có trần giới hạn token theo tháng.
@@ -42,7 +46,7 @@ Cài `rustic` & `rclone` 1-click, kết nối Google Drive, Microsoft OneDrive h
 Yêu cầu: VPS hoặc máy tính chạy **Debian / Ubuntu** (`x86_64` hoặc `aarch64`), có `git` và quyền `sudo`.
 
 ```sh
-git clone --depth 1 --branch v1.4.1 https://github.com/nguyenduchoai/rustpanel.git
+git clone --depth 1 --branch v1.5.0 https://github.com/nguyenduchoai/rustpanel.git
 cd rustpanel
 sudo ./scripts/install-local.sh --ip <IP-MAY-CHU> --user admin
 ```
@@ -71,8 +75,8 @@ claude mcp add rustpanel -- ssh root@<IP-MAY-CHU> rustpanel-mcp
 Tải phiên bản mới nhất rồi chạy lại trình cài với cùng IP — toàn bộ tài khoản, website và dữ liệu hiện có đều được giữ nguyên:
 
 ```sh
-git clone --depth 1 --branch v1.4.1 https://github.com/nguyenduchoai/rustpanel.git rustpanel-v1.4.1
-cd rustpanel-v1.4.1
+git clone --depth 1 --branch v1.5.0 https://github.com/nguyenduchoai/rustpanel.git rustpanel-v1.5.0
+cd rustpanel-v1.5.0
 sudo ./scripts/install-local.sh --ip <IP-MAY-CHU>
 ```
 

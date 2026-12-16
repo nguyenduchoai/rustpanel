@@ -497,6 +497,206 @@ print(count)
     Ok(count)
 }
 
+/// Nén một hoặc nhiều tệp/thư mục trong website thành tệp `.zip` (chạy bằng user của site, bỏ qua `.git` và symlink).
+pub fn compress_site_zip(
+    site: &SiteConfig,
+    source_paths: &[String],
+    archive_path: &str,
+) -> Result<usize, String> {
+    if source_paths.is_empty() || source_paths.len() > 50 {
+        return Err("Cần chọn từ 1 đến 50 tệp/thư mục để nén.".into());
+    }
+    for sp in source_paths {
+        if !mpn_protocol::is_safe_site_relative_file_path(sp) {
+            return Err(format!("Đường dẫn nguồn không hợp lệ: {sp}"));
+        }
+    }
+    if !mpn_protocol::is_safe_site_relative_file_path(archive_path)
+        || !archive_path.to_ascii_lowercase().ends_with(".zip")
+    {
+        return Err("Tên tệp nén đích phải hợp lệ và kết thúc bằng .zip.".into());
+    }
+    let (root, archive_rel) =
+        crate::release_source::file_location(Path::new(&site.root_dir), archive_path)?;
+    const PY_ZIP: &str = r#"
+import os, sys, zipfile
+root = os.path.realpath(sys.argv[1])
+out_path = os.path.normpath(os.path.join(root, sys.argv[2]))
+sources = sys.argv[3:]
+if not out_path.startswith(root + os.sep):
+    sys.exit("Đường dẫn tệp nén vượt ngoài website.")
+os.makedirs(os.path.dirname(out_path), exist_ok=True)
+MAX_FILES = 5000
+MAX_BYTES = 256 * 1024 * 1024
+count = 0
+total_bytes = 0
+with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    for rel in sources:
+        src = os.path.normpath(os.path.join(root, rel))
+        if not src.startswith(root + os.sep) or os.path.islink(src) or not os.path.exists(src):
+            sys.exit(f"Không tìm thấy nguồn hợp lệ: {rel}")
+        if os.path.isfile(src):
+            total_bytes += os.path.getsize(src)
+            if total_bytes > MAX_BYTES:
+                sys.exit("Tổng dung lượng nén vượt quá 256 MiB.")
+            zf.write(src, arcname=os.path.relpath(src, root))
+            count += 1
+        elif os.path.isdir(src):
+            for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
+                dirnames[:] = [d for d in dirnames if d != ".git" and not os.path.islink(os.path.join(dirpath, d))]
+                for fn in filenames:
+                    fp = os.path.join(dirpath, fn)
+                    if os.path.islink(fp) or fp == out_path:
+                        continue
+                    count += 1
+                    if count > MAX_FILES:
+                        sys.exit(f"Quá nhiều tệp để nén (tối đa {MAX_FILES}).")
+                    total_bytes += os.path.getsize(fp)
+                    if total_bytes > MAX_BYTES:
+                        sys.exit("Tổng dung lượng nén vượt quá 256 MiB.")
+                    zf.write(fp, arcname=os.path.relpath(fp, root))
+os.chmod(out_path, 0o644)
+print(count)
+"#;
+    let out = Command::new("runuser")
+        .args(["-u", &site.system_user, "--", "python3", "-c", PY_ZIP])
+        .arg(&root)
+        .arg(&archive_rel)
+        .args(source_paths)
+        .output()
+        .map_err(|e| format!("Không chạy được nén ZIP: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Nén ZIP thất bại: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<usize>()
+        .unwrap_or(0))
+}
+
+/// Sao chép tệp hoặc thư mục trong phạm vi website (chống symlink và ghi đè ngoài root).
+pub fn copy_site_entry(
+    site: &SiteConfig,
+    from_path: &str,
+    to_path: &str,
+) -> Result<(), String> {
+    if !mpn_protocol::is_safe_site_relative_file_path(from_path)
+        || !mpn_protocol::is_safe_site_relative_file_path(to_path)
+    {
+        return Err("Đường dẫn sao chép không hợp lệ.".into());
+    }
+    if from_path == to_path {
+        return Err("Đường dẫn nguồn và đích trùng nhau.".into());
+    }
+    let (root, from_rel) =
+        crate::release_source::file_location(Path::new(&site.root_dir), from_path)?;
+    let (_, to_rel) = crate::release_source::file_location(Path::new(&site.root_dir), to_path)?;
+    const PY_COPY: &str = r#"
+import os, shutil, sys
+root = os.path.realpath(sys.argv[1])
+src = os.path.normpath(os.path.join(root, sys.argv[2]))
+dst = os.path.normpath(os.path.join(root, sys.argv[3]))
+if not src.startswith(root + os.sep) or not dst.startswith(root + os.sep):
+    sys.exit("Đường dẫn vượt ngoài phạm vi website.")
+if os.path.islink(src) or not os.path.exists(src):
+    sys.exit("Không tìm thấy tệp hoặc thư mục nguồn.")
+if os.path.exists(dst):
+    sys.exit("Đường dẫn đích đã tồn tại.")
+os.makedirs(os.path.dirname(dst), exist_ok=True)
+if os.path.isdir(src):
+    shutil.copytree(src, dst, symlinks=False, ignore=shutil.ignore_patterns(".git"))
+else:
+    shutil.copy2(src, dst)
+"#;
+    let out = Command::new("runuser")
+        .args(["-u", &site.system_user, "--", "python3", "-c", PY_COPY])
+        .arg(&root)
+        .args([&from_rel, &to_rel])
+        .output()
+        .map_err(|e| format!("Không chạy được sao chép tệp: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Sao chép thất bại: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+/// Tìm kiếm tệp theo tên trong thư mục website (tối đa 100 kết quả, bỏ qua `.git` và symlink).
+pub fn search_site_files(site: &SiteConfig, query: &str) -> Result<Vec<SiteFileEntry>, String> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() || q.len() > 80 {
+        return Err("Từ khoá tìm kiếm phải dài 1–80 ký tự.".into());
+    }
+    let root = crate::release_source::backing_root(Path::new(&site.root_dir))
+        .unwrap_or_else(|_| Path::new(&site.root_dir).to_path_buf());
+    let mut results = Vec::new();
+    let mut stack = vec![(root.clone(), String::new())];
+    let mut scanned = 0usize;
+    while let Some((dir_path, rel_prefix)) = stack.pop() {
+        if results.len() >= 100 || scanned >= 4000 {
+            break;
+        }
+        let Ok(read_dir) = std::fs::read_dir(&dir_path) else {
+            continue;
+        };
+        for entry in read_dir.flatten() {
+            scanned += 1;
+            if results.len() >= 100 || scanned >= 4000 {
+                break;
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == ".git" {
+                continue;
+            }
+            let rel_path = if rel_prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel_prefix}/{name}")
+            };
+            if name.to_ascii_lowercase().contains(&q) {
+                let meta = entry.metadata().ok();
+                let mode = meta
+                    .as_ref()
+                    .map(|m| {
+                        use std::os::unix::fs::PermissionsExt;
+                        format!("{:04o}", m.permissions().mode() & 0o7777)
+                    })
+                    .unwrap_or_else(|| "0644".to_string());
+                let modified = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
+                results.push(SiteFileEntry {
+                    name: name.clone(),
+                    rel_path: rel_path.clone(),
+                    is_dir: ft.is_dir(),
+                    size: if ft.is_dir() {
+                        0
+                    } else {
+                        meta.map(|m| m.len()).unwrap_or(0)
+                    },
+                    mode,
+                    modified,
+                });
+            }
+            if ft.is_dir() && stack.len() < 200 {
+                stack.push((entry.path(), rel_path));
+            }
+        }
+    }
+    results.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.rel_path.cmp(&b.rel_path)));
+    Ok(results)
+}
+
 pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     const TABLE: [i8; 256] = {
         let mut t = [-1i8; 256];

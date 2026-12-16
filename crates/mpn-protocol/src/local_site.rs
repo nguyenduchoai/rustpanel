@@ -1,5 +1,5 @@
 //! Constraints shared by the standalone panel and its privileged site command handler.
-use crate::{site, IsolationEngine, RuntimeConfig, SiteConfig, SslMode};
+use crate::{site, IsolationEngine, RuntimeConfig, SiteConfig};
 use std::collections::BTreeSet;
 
 pub fn canonical_user(name: &str) -> String {
@@ -79,12 +79,9 @@ pub fn validate(site: &SiteConfig) -> Result<(), String> {
     }) {
         return Err("Tên miền bị lặp hoặc đã dành cho máy cục bộ.".into());
     }
-    if site.isolation != IsolationEngine::NativeSystemd
-        || site.custom_vhost.is_some()
-        || site.ssl_mode == SslMode::Custom
-    {
+    if site.isolation != IsolationEngine::NativeSystemd || site.custom_vhost.is_some() {
         return Err(
-            "Panel cục bộ dùng systemd và vhost do RustPanel tạo, với HTTP hoặc Let's Encrypt."
+            "Panel cục bộ dùng systemd và vhost do RustPanel tạo, với HTTP, Let's Encrypt hoặc chứng chỉ tuỳ chỉnh."
                 .into(),
         );
     }

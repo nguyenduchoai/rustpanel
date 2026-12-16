@@ -1255,6 +1255,7 @@ async fn dispatch_action_inner(
                 spa_fallback: *spa_fallback,
                 pass_websocket: *pass_websocket,
                 git_branch: git_branch.clone(),
+                nginx_options: None,
             };
             let summary = sites
                 .update(site, patch, None)

@@ -10,6 +10,7 @@ pub mod plan;
 pub mod root;
 pub mod security;
 pub mod site;
+pub mod system;
 pub mod tunnel;
 
 pub use backup::{BackupAction, BackupSnapshot};
@@ -25,8 +26,9 @@ pub use database::{
     DatabaseInfo, DatabaseOp, DatabaseOverview,
 };
 pub use docker::{
-    validate_user_compose_security, DockerContainerInfo, DockerEngineStatus, DockerImageInfo,
-    DockerOp, IsolationEngine,
+    validate_user_compose_security, DockerContainerInfo, DockerContainerStats, DockerEngineStatus,
+    DockerImageInfo, DockerNetworkInfo, DockerOp, DockerStackInfo, DockerVolumeInfo,
+    IsolationEngine,
 };
 pub use fm::{
     is_safe_site_relative_dir, is_safe_site_relative_file_path, is_site_credential_file,
@@ -42,10 +44,12 @@ pub use security::{
     SecurityPosture,
 };
 pub use site::{
-    CodebaseConfig, GoExecutionMode, NodePackageManager, PythonRunnerMode, RuntimeConfig,
-    RustExecutionMode, SiteConfig, SslMode, ValidationError, WafMode, GO_VERSIONS, NODE_VERSIONS,
-    PHP_APPS, PHP_EXTENSIONS, PHP_VERSIONS, PYTHON_VERSIONS, RUST_VERSIONS,
+    CodebaseConfig, GoExecutionMode, NodePackageManager, ProxyPathRule, PythonRunnerMode,
+    RuntimeConfig, RustExecutionMode, SiteConfig, SiteNginxOptions, SslMode, ValidationError,
+    WafMode, GO_VERSIONS, NODE_VERSIONS, PHP_APPS, PHP_EXTENSIONS, PHP_VERSIONS, PYTHON_VERSIONS,
+    RUST_VERSIONS,
 };
+pub use system::{ProcessInfo, SshConfigSummary, SshKeyEntry, SwapSummary, SystemOp, SystemOverview};
 pub use tunnel::{AgentToCloudMessage, CloudToAgentMessage, NodeTelemetry, ServiceAction};
 
 #[cfg(test)]
@@ -86,6 +90,7 @@ mod tests {
             speed_boost: true,
             custom_vhost: None,
             waf_mode: WafMode::Off,
+            nginx_options: Default::default(),
         };
 
         assert!(site.validate().is_ok());
@@ -114,6 +119,7 @@ mod tests {
             speed_boost: true,
             custom_vhost: None,
             waf_mode: WafMode::Off,
+            nginx_options: Default::default(),
         };
 
         assert!(site.validate().is_ok());
@@ -135,6 +141,7 @@ mod tests {
             speed_boost: false,
             custom_vhost: None,
             waf_mode: WafMode::Off,
+            nginx_options: Default::default(),
         };
         assert!(matches!(
             site.validate(),
@@ -186,6 +193,7 @@ mod tests {
             speed_boost: false,
             custom_vhost: None,
             waf_mode: WafMode::Off,
+            nginx_options: Default::default(),
         };
         assert!(site.validate().is_err(), "nhánh bắt đầu bằng '-' phải bị chặn");
         site.codebase.git_branch = "main".into();
@@ -230,6 +238,7 @@ mod tests {
             speed_boost: true,
             custom_vhost: None,
             waf_mode: WafMode::Off,
+            nginx_options: Default::default(),
         };
         assert!(site.validate().is_ok());
 

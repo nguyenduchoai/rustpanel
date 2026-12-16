@@ -21,6 +21,8 @@
   <script src="/panel/assets/runtimes.js" defer></script>
   <script src="/panel/assets/ai.js" defer></script>
   <script src="/panel/assets/tunnel.js" defer></script>
+  <script src="/panel/assets/apps.js" defer></script>
+  <script src="/panel/assets/system.js" defer></script>
 </head>
 <body>
   <noscript>Hãy bật JavaScript để đăng nhập và quản trị VPS bằng RustPanel.</noscript>
@@ -63,15 +65,16 @@
     <aside id="app-sidebar" class="sidebar" aria-label="Điều hướng chính">
       <div class="sidebar-head">
         <a href="#overview" class="wordmark" id="sidebar-brand" title="Tổng quan máy chủ"><span class="brand-mark" aria-hidden="true"></span><span class="brand-text">RustPanel</span></a>
-        <span class="version-pill">v1.4.1</span>
+        <span class="version-pill">v1.5.0</span>
       </div>
       <nav id="sidebar-nav" class="sidebar-nav" aria-label="Điều hướng bảng quản trị">
         <div class="nav-group">
           <span class="nav-label">Hệ thống</span>
           <a href="#overview" data-nav="overview" title="Tổng quan máy chủ"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span class="nav-text">Tổng quan</span></a>
           <a href="#websites" data-nav="websites" title="Website"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 0 0 18M12 3a14.5 14.5 0 0 1 0 18"/></svg><span class="nav-text">Website</span></a>
+          <a href="#apps" data-nav="apps" title="App Store 1-click"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><path d="M17 13v8M13 17h8"/></svg><span class="nav-text">App Store</span></a>
           <a href="#files" data-nav="files" title="Quản lý Tệp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span class="nav-text">Quản lý Tệp</span></a>
-          <a href="#websites" id="open-backups-nav" title="Sao lưu &amp; Kho Cloud"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg><span class="nav-text">Sao lưu &amp; Cloud</span></a>
+          <a href="#backups" data-nav="backups" title="Sao lưu &amp; Kho Cloud"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg><span class="nav-text">Sao lưu &amp; Cloud</span></a>
         </div>
         <div class="nav-group">
           <span class="nav-label">Hạ tầng</span>
@@ -80,6 +83,7 @@
           <a href="#docker" data-nav="docker" title="Docker"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 20 7.5M12 12v9M12 12 4 7.5"/></svg><span class="nav-text">Docker</span></a>
           <a href="#tunnel" data-nav="tunnel" title="Cloudflare Tunnel"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 18.5h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.5 9.2 3.8 3.8 0 0 0 6.5 18.5Z"/><path d="M12 11v5M9.5 13.5 12 11l2.5 2.5"/></svg><span class="nav-text">Cloudflare Tunnel</span></a>
           <a href="#cron" data-nav="cron" title="Tác vụ Cron"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span class="nav-text">Tác vụ Cron</span></a>
+          <a href="#system" data-nav="system" title="Hệ thống &amp; Tiến trình"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg><span class="nav-text">Hệ thống</span></a>
         </div>
         <div class="nav-group">
           <span class="nav-label">Bảo mật &amp; AI</span>
@@ -120,7 +124,7 @@
             <div class="metric"><h3>Bộ nhớ RAM</h3><strong id="ram-value">—</strong><meter id="ram-meter" min="0" max="100" aria-label="Tỷ lệ RAM đang sử dụng" hidden></meter><p id="ram-detail">Chưa có số liệu</p></div>
             <div class="metric"><h3>Ổ đĩa</h3><strong id="disk-value">—</strong><meter id="disk-meter" min="0" max="100" aria-label="Tỷ lệ ổ đĩa đang sử dụng" hidden></meter><p id="disk-detail">Chưa có số liệu</p></div>
           </div>
-          <div id="machine-facts" class="machine-facts" hidden><span id="os-fact"></span><span id="uptime-fact"></span></div>
+          <div id="machine-facts" class="machine-facts" hidden><span id="os-fact"></span><span id="uptime-fact"></span><span id="load-fact" class="mono"></span><span id="swap-fact" class="mono"></span><span id="io-fact" class="mono"></span></div>
         </div>
         <div id="backup-alert-banner" class="alert-banner" role="status" hidden>
           <div class="alert-banner-body">
@@ -177,6 +181,35 @@
             </div>
           </div>
         </div>
+        <div class="panel-card">
+          <div class="toolbar-row">
+            <h2>Tiến trình tiêu thụ tài nguyên cao nhất</h2>
+            <button type="button" id="overview-goto-system" class="button secondary btn-sm">Quản lý hệ thống &amp; Swap →</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>PID</th><th>User</th><th>CPU</th><th>RAM</th><th>Lệnh</th></tr></thead>
+              <tbody id="overview-proc-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="apps" class="view-page module-section" aria-labelledby="apps-title" hidden>
+        <div class="section-heading">
+          <div><h2 id="apps-title">App Store (1-Click · kiểu 1Panel)</h2><p class="muted">Cài đặt nhanh ứng dụng mã nguồn mở qua Docker Compose chuẩn bảo mật (chỉ lắng nghe <code>127.0.0.1</code>, tự sinh mật khẩu mạnh).</p></div>
+          <div class="heading-actions"><button type="button" class="button secondary" id="apps-refresh-btn">Làm mới</button></div>
+        </div>
+        <div class="panel-card">
+          <div id="apps-status-strip" class="badge-grid"></div>
+          <div id="apps-categories" class="preset-row"></div>
+          <p id="apps-notice" class="notice" role="status" hidden></p>
+          <div id="apps-creds-box" class="credentials-box" hidden>
+            <strong>Thông tin ứng dụng vừa cài đặt (lưu lại ngay)</strong>
+            <pre id="apps-creds-text" class="log-output"></pre>
+          </div>
+          <div id="apps-grid" class="runtimes-grid"></div>
+        </div>
       </section>
 
       <section id="websites" class="view-page module-section" aria-labelledby="websites-title" hidden>
@@ -205,6 +238,11 @@
           <div class="toolbar-row">
             <label class="inline-field">Website<select id="files-site-select"></select></label>
             <div class="breadcrumb-bar" id="files-breadcrumbs"></div>
+            <form id="files-search-form" class="inline-search">
+              <input id="files-search-input" type="search" placeholder="Tìm tên tệp trong site…" maxlength="80" autocomplete="off" spellcheck="false">
+              <button type="submit" id="files-search-btn" class="button secondary btn-sm">Tìm</button>
+              <button type="button" id="files-search-clear" class="button secondary btn-sm" hidden>Huỷ tìm</button>
+            </form>
           </div>
           <p id="files-notice" class="notice" role="status" hidden></p>
           <div class="file-browser">
@@ -230,8 +268,13 @@
 
       <section id="databases" class="view-page module-section" aria-labelledby="databases-title" hidden>
         <div class="section-heading">
-          <div><h2 id="databases-title">Cơ sở dữ liệu</h2><p class="muted">Quản lý MariaDB / MySQL, PostgreSQL và MongoDB trực tiếp trên VPS.</p></div>
-          <div class="heading-actions"><button type="button" class="button secondary" id="db-refresh-btn">Làm mới</button><button type="button" class="button primary" id="db-create-open">＋ Tạo database</button></div>
+          <div><h2 id="databases-title">Cơ sở dữ liệu</h2><p class="muted">Quản lý MariaDB / MySQL, PostgreSQL và MongoDB — tạo, đổi mật khẩu, xuất/nhập <code>.sql</code> &amp; Web SQL (Adminer).</p></div>
+          <div class="heading-actions">
+            <input type="file" id="db-import-input" accept=".sql,.gz,.sql.gz" hidden>
+            <button type="button" class="button secondary" id="db-open-adminer">Web SQL (Adminer)</button>
+            <button type="button" class="button secondary" id="db-refresh-btn">Làm mới</button>
+            <button type="button" class="button primary" id="db-create-open">＋ Tạo database</button>
+          </div>
         </div>
         <div class="panel-card">
           <div id="db-engines" class="badge-grid"></div>
@@ -293,19 +336,161 @@
 
       <section id="docker" class="view-page module-section" aria-labelledby="docker-title" hidden>
         <div class="section-heading">
-          <div><h2 id="docker-title">Docker &amp; Containers</h2><p class="muted">Kiểm tra container, xem nhật ký và triển khai Compose stack an toàn.</p></div>
+          <div><h2 id="docker-title">Docker &amp; Containers</h2><p class="muted">Quản lý Containers (CPU/RAM trực tiếp), Compose Stacks, Images và Volumes/Networks theo phong cách 1Panel.</p></div>
           <div class="heading-actions"><button type="button" class="button secondary" id="docker-refresh-btn">Làm mới</button><button type="button" class="button primary" id="docker-stack-open">＋ Triển khai Stack</button></div>
         </div>
         <div class="panel-card">
           <div id="docker-status-strip" class="badge-grid"></div>
-          <p id="docker-notice" class="notice" role="status" hidden></p>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead><tr><th>Container</th><th>Image</th><th>Trạng thái</th><th>Cổng</th><th>Thao tác</th></tr></thead>
-              <tbody id="docker-table-body"></tbody>
-            </table>
+          <div id="docker-tabs" class="preset-row" role="tablist">
+            <button type="button" class="button primary btn-sm" data-docker-tab="containers">Containers</button>
+            <button type="button" class="button secondary btn-sm" data-docker-tab="stacks">Compose Stacks</button>
+            <button type="button" class="button secondary btn-sm" data-docker-tab="images">Images</button>
+            <button type="button" class="button secondary btn-sm" data-docker-tab="volumes">Volumes &amp; Networks</button>
           </div>
-          <p id="docker-empty" class="empty-inline muted">Chưa có container nào hoặc Docker chưa chạy.</p>
+          <p id="docker-notice" class="notice" role="status" hidden></p>
+
+          <div id="docker-panel-containers">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Container</th><th>Image</th><th>Trạng thái</th><th>CPU / RAM</th><th>Cổng</th><th>Thao tác</th></tr></thead>
+                <tbody id="docker-table-body"></tbody>
+              </table>
+            </div>
+            <p id="docker-empty" class="empty-inline muted">Chưa có container nào hoặc Docker chưa chạy.</p>
+          </div>
+
+          <div id="docker-panel-stacks" hidden>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Tên Stack</th><th>Containers chạy</th><th>Đường dẫn Compose</th><th>Thao tác</th></tr></thead>
+                <tbody id="docker-stacks-body"></tbody>
+              </table>
+            </div>
+            <p id="docker-stacks-empty" class="empty-inline muted">Chưa có Compose Stack nào được tạo qua RustPanel hoặc App Store.</p>
+          </div>
+
+          <div id="docker-panel-images" hidden>
+            <div class="toolbar-row">
+              <form id="docker-pull-form" class="inline-search">
+                <input id="docker-pull-input" type="text" placeholder="Tên image (vd: redis:7-alpine, nginx:alpine)" maxlength="200" required autocomplete="off" spellcheck="false">
+                <button type="submit" id="docker-pull-btn" class="button primary btn-sm">Pull Image</button>
+              </form>
+              <button type="button" id="docker-prune-btn" class="button secondary btn-sm">Dọn rác Images (Prune)</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>ID</th><th>Repository : Tag</th><th>Dung lượng</th><th>Thao tác</th></tr></thead>
+                <tbody id="docker-images-body"></tbody>
+              </table>
+            </div>
+            <p id="docker-images-empty" class="empty-inline muted">Chưa có Docker image nào.</p>
+          </div>
+
+          <div id="docker-panel-volumes" hidden>
+            <h3>Docker Volumes</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Tên Volume</th><th>Driver</th><th>Thư mục gắn</th><th>Thao tác</th></tr></thead>
+                <tbody id="docker-volumes-body"></tbody>
+              </table>
+            </div>
+            <p id="docker-volumes-empty" class="empty-inline muted">Chưa có volume nào.</p>
+            <h3>Docker Networks</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>ID</th><th>Tên Network</th><th>Driver</th><th>Scope</th></tr></thead>
+                <tbody id="docker-networks-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="system" class="view-page module-section" aria-labelledby="system-title" hidden>
+        <div class="section-heading">
+          <div><h2 id="system-title">Hệ thống &amp; Tiến trình</h2><p class="muted">Cấu hình Swap RAM 1-click, Múi giờ Việt Nam, SSH Keys/Port và quản lý tiến trình đang chạy (kiểu aaPanel / 1Panel).</p></div>
+          <div class="heading-actions"><button type="button" class="button secondary" id="sys-refresh-btn">Làm mới</button></div>
+        </div>
+        <div class="panel-card">
+          <div id="sys-status-strip" class="badge-grid"></div>
+          <p id="sys-notice" class="notice" role="status" hidden></p>
+          <div class="field-group form-stack">
+            <div class="toolbar-row">
+              <div>
+                <h3>Cập nhật RustPanel ngay trên Web (1-Click · xác thực SHA-256)</h3>
+                <p id="sys-update-status" class="hint">Đang chạy phiên bản <strong>v1.5.0</strong>. Bấm kiểm tra để xem bản phát hành mới nhất trên GitHub.</p>
+              </div>
+              <div class="heading-actions">
+                <button type="button" id="sys-update-check-btn" class="button secondary btn-sm">Kiểm tra bản mới</button>
+                <button type="button" id="sys-update-apply-btn" class="button primary btn-sm" hidden>Cập nhật ngay</button>
+              </div>
+            </div>
+          </div>
+          <div class="security-grid">
+            <form id="sys-swap-form" class="field-group form-stack">
+              <h3>Bộ nhớ ảo Swap RAM (1-Click)</h3>
+              <p class="hint">Rất nên bật 2–4 GB Swap cho VPS có 1–2 GB RAM để tránh lỗi OOM khi chạy Composer, npm build hoặc database.</p>
+              <label>Dung lượng /swapfile
+                <select id="sys-swap-size">
+                  <option value="0">Tắt &amp; xoá /swapfile (0 MiB)</option>
+                  <option value="1024">1 GB (1024 MiB)</option>
+                  <option value="2048" selected>2 GB (2048 MiB · Khuyên dùng)</option>
+                  <option value="4096">4 GB (4096 MiB)</option>
+                  <option value="8192">8 GB (8192 MiB)</option>
+                </select>
+              </label>
+              <div><button type="submit" class="button primary btn-sm">Áp dụng Swap RAM</button></div>
+            </form>
+            <form id="sys-tz-form" class="field-group form-stack">
+              <h3>Múi giờ máy chủ (Timezone)</h3>
+              <p class="hint">Đồng bộ thời gian log Nginx, Cron Job và Database theo giờ địa phương.</p>
+              <label>Múi giờ IANA
+                <select id="sys-tz-select">
+                  <option value="Asia/Ho_Chi_Minh">Asia/Ho_Chi_Minh (Việt Nam · UTC+7)</option>
+                  <option value="UTC">UTC (Quốc tế · UTC+0)</option>
+                  <option value="Asia/Singapore">Asia/Singapore (UTC+8)</option>
+                  <option value="Asia/Tokyo">Asia/Tokyo (UTC+9)</option>
+                  <option value="Europe/London">Europe/London</option>
+                  <option value="America/New_York">America/New_York</option>
+                </select>
+              </label>
+              <div><button type="submit" class="button secondary btn-sm">Đổi múi giờ</button></div>
+            </form>
+            <form id="sys-ssh-config-form" class="field-group form-stack">
+              <h3>Cấu hình SSH (có kiểm tra sshd -t)</h3>
+              <p class="hint">Tự động mở cổng mới trên UFW khi đổi Port; không cho tắt mật khẩu nếu chưa có SSH Key.</p>
+              <label>Cổng SSH<input id="sys-ssh-port" type="number" min="22" max="65535" value="22" required></label>
+              <label class="check"><input id="sys-ssh-pw" type="checkbox" checked>Cho phép đăng nhập SSH bằng mật khẩu</label>
+              <div><button type="submit" class="button secondary btn-sm">Lưu cấu hình SSH</button></div>
+            </form>
+          </div>
+          <div class="field-group form-stack">
+            <h3>Khoá SSH công khai (<code>/root/.ssh/authorized_keys</code>)</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Loại</th><th>Ghi chú</th><th>Khoá</th><th>Thao tác</th></tr></thead>
+                <tbody id="sys-ssh-keys-body"></tbody>
+              </table>
+            </div>
+            <p id="sys-ssh-keys-empty" class="empty-inline muted">Chưa có khoá SSH nào trong /root/.ssh/authorized_keys.</p>
+            <form id="sys-ssh-key-form" class="inline-search">
+              <input id="sys-ssh-key-input" type="text" placeholder="Dán ssh-ed25519 AAAA... user@host" required autocomplete="off" spellcheck="false">
+              <button type="submit" class="button primary btn-sm">Thêm SSH Key</button>
+            </form>
+          </div>
+          <div class="field-group form-stack">
+            <div class="toolbar-row">
+              <h3>Tiến trình hệ thống (Top 25 CPU/RAM)</h3>
+              <button type="button" id="sys-proc-refresh" class="button secondary btn-sm">Cập nhật tiến trình</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>PID</th><th>User</th><th>CPU</th><th>RAM</th><th>Lệnh</th><th>Thao tác</th></tr></thead>
+                <tbody id="sys-proc-body"></tbody>
+              </table>
+            </div>
+            <p id="sys-proc-empty" class="empty-inline muted">Đang tải danh sách tiến trình…</p>
+          </div>
         </div>
       </section>
 
@@ -418,28 +603,6 @@
             </div>
           </div>
           <p id="tunnel-notice" class="notice" role="status" hidden></p>
-          <div class="security-grid">
-            <div class="field-group form-stack">
-              <h3>Luật tường lửa đang mở</h3>
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead><tr><th>Quy tắc / Cổng</th><th>Thao tác</th></tr></thead>
-                  <tbody id="sec-rules-body"></tbody>
-                </table>
-              </div>
-              <p id="sec-rules-empty" class="empty-inline muted">Đang tải danh sách luật tường lửa…</p>
-            </div>
-            <div class="field-group form-stack">
-              <h3>Fail2ban Jails &amp; IP đang bị cấm</h3>
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead><tr><th>Jail</th><th>IP đang cấm</th><th>Thao tác</th></tr></thead>
-                  <tbody id="sec-f2b-body"></tbody>
-                </table>
-              </div>
-              <p id="sec-f2b-empty" class="empty-inline muted">Hiện chưa có IP nào bị Fail2ban cấm.</p>
-            </div>
-          </div>
           <div class="security-grid">
             <form id="tunnel-quick-form" class="field-group form-stack">
               <h3>Chế độ 1 · Quick Tunnel (Không cần tài khoản)</h3>
@@ -581,28 +744,6 @@
 
           <div class="security-grid">
             <div class="field-group form-stack">
-              <h3>Luật tường lửa đang mở</h3>
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead><tr><th>Quy tắc / Cổng</th><th>Thao tác</th></tr></thead>
-                  <tbody id="sec-rules-body"></tbody>
-                </table>
-              </div>
-              <p id="sec-rules-empty" class="empty-inline muted">Đang tải danh sách luật tường lửa…</p>
-            </div>
-            <div class="field-group form-stack">
-              <h3>Fail2ban Jails &amp; IP đang bị cấm</h3>
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead><tr><th>Jail</th><th>IP đang cấm</th><th>Thao tác</th></tr></thead>
-                  <tbody id="sec-f2b-body"></tbody>
-                </table>
-              </div>
-              <p id="sec-f2b-empty" class="empty-inline muted">Hiện chưa có IP nào bị Fail2ban cấm.</p>
-            </div>
-          </div>
-          <div class="security-grid">
-            <div class="field-group form-stack">
               <h3>Bộ nhớ sự cố VPS (Incident Memory)</h3>
               <ul id="ai-memory-list" class="import-history"></ul>
               <p id="ai-memory-empty" class="empty-inline muted">Chưa có ghi chú sự cố nào được lưu.</p>
@@ -636,6 +777,180 @@
           </div>
         </div>
       </section>
+
+      <section id="backups" class="view-page module-section" aria-labelledby="backups-title" hidden>
+        <div class="section-heading">
+          <div><h2 id="backups-title">Sao lưu website &amp; Kho Cloud</h2><p class="muted">Sao lưu mã hoá đầu cuối bằng <code>rustic</code> lên Google Drive, OneDrive (OAuth 1-click), S3/Cloudflare R2 hoặc Cục bộ.</p></div>
+          <div class="heading-actions">
+            <button type="button" id="backup-install-rustic" class="button secondary btn-sm" hidden>Cài rustic</button>
+            <button type="button" id="backup-install-rclone" class="button secondary btn-sm" hidden>Cài rclone (Google Drive / OneDrive)</button>
+          </div>
+        </div>
+        <div class="panel-card form-stack">
+          <div id="backup-engine-strip" class="status-strip"></div>
+
+          <details class="field-group" id="backup-storage-section" open>
+            <summary><strong>Quản lý kho sao lưu (Google Drive · OneDrive · S3/R2 · Cục bộ)</strong></summary>
+            <div class="form-stack">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Tên kho</th><th>Loại</th><th>Đích lưu trữ</th><th>Thao tác</th></tr></thead>
+                  <tbody id="backup-profiles-body"></tbody>
+                </table>
+              </div>
+              <p id="backup-profiles-empty" class="hint" hidden>Chưa có kho sao lưu nào. Thêm kho Google Drive, OneDrive, S3/R2 hoặc Cục bộ bên dưới.</p>
+              <div id="backup-pw-reveal" class="ai-result-creds" hidden></div>
+
+              <form id="backup-profile-form" class="form-stack">
+                <h4>Thêm / Cập nhật kho sao lưu mới</h4>
+                <div class="form-grid">
+                  <label>Loại kho sao lưu
+                    <select id="bp-kind">
+                      <option value="gdrive">Google Drive (qua rclone · mã hoá đầu cuối)</option>
+                      <option value="onedrive">Microsoft OneDrive (qua rclone · mã hoá đầu cuối)</option>
+                      <option value="s3">S3 / Cloudflare R2 / Backblaze B2 / MinIO</option>
+                      <option value="local">Kho cục bộ / Ổ cứng gắn ngoài (NAS)</option>
+                    </select>
+                  </label>
+                  <label>Tên kho (ID)
+                    <input id="bp-name" type="text" pattern="[a-z][a-z0-9\-]{0,31}" maxlength="32" placeholder="gdrive-main" required autocomplete="off" spellcheck="false">
+                  </label>
+                </div>
+
+                <fieldset id="bp-fields-gdrive" class="field-group form-stack">
+                  <legend>Cấu hình Google Drive</legend>
+                  <label>Thư mục lưu trên Google Drive<input id="bp-gd-folder" type="text" value="RustPanelBackups" maxlength="160" required autocomplete="off" spellcheck="false"></label>
+                  <div class="field-group form-stack">
+                    <strong>Lấy Token tự động bằng Link cấp quyền (giống aaPanel · không cần cài rclone trên máy tính)</strong>
+                    <div class="form-grid">
+                      <label>Google OAuth Client ID<input id="bp-gd-client-id" type="text" maxlength="256" placeholder="123456-xxx.apps.googleusercontent.com" autocomplete="off" spellcheck="false"></label>
+                      <label>Google OAuth Client Secret<input id="bp-gd-client-secret" type="password" maxlength="256" placeholder="GOCSPX-..." autocomplete="off"></label>
+                    </div>
+                    <div class="heading-actions">
+                      <button type="button" id="bp-gd-oauth-start" class="button secondary btn-sm">1. Tạo link cấp quyền Google Drive</button>
+                      <a id="bp-gd-oauth-link" class="button primary btn-sm" href="#" target="_blank" rel="noopener noreferrer" hidden>2. Mở trang đăng nhập Google →</a>
+                    </div>
+                    <div id="bp-gd-oauth-step2" class="form-stack" hidden>
+                      <label>3. Dán nguyên URL trình duyệt sau khi bấm Cho phép (<code>http://127.0.0.1:53682/?code=...</code>) hoặc mã code
+                        <input id="bp-gd-oauth-code" type="text" placeholder="http://127.0.0.1:53682/?state=...&code=4/0A..." autocomplete="off" spellcheck="false">
+                      </label>
+                      <div><button type="button" id="bp-gd-oauth-exchange" class="button primary btn-sm">Lấy Token tự động vào ô bên dưới</button></div>
+                    </div>
+                    <details class="hint">
+                      <summary>Cách tạo Google Client ID miễn phí (1 lần, 100% riêng tư không qua server trung gian)</summary>
+                      <p>1) Mở Google Cloud Console → bật <strong>Google Drive API</strong>. 2) Vào <strong>APIs &amp; Services → Credentials → Create Credentials → OAuth client ID → Desktop app</strong>. 3) Copy Client ID &amp; Client Secret dán vào trên (thêm Gmail của bạn vào Test users trong OAuth consent screen).</p>
+                    </details>
+                  </div>
+                  <label>OAuth Token JSON (tự điền ở bước trên hoặc dán trực tiếp từ <code>rclone authorize "drive"</code>)<textarea id="bp-gd-token" rows="3" placeholder='{"access_token":"ya29...","refresh_token":"1//...","token_type":"Bearer"}' required spellcheck="false"></textarea></label>
+                  <div class="form-grid">
+                    <label>Root Folder ID (tuỳ chọn)<input id="bp-gd-root-id" type="text" maxlength="128" placeholder="Để trống nếu lưu ở My Drive" autocomplete="off" spellcheck="false"></label>
+                    <label>Shared / Team Drive ID (tuỳ chọn)<input id="bp-gd-team-drive" type="text" maxlength="128" placeholder="Bỏ trống nếu dùng My Drive" autocomplete="off" spellcheck="false"></label>
+                  </div>
+                </fieldset>
+
+                <fieldset id="bp-fields-onedrive" class="field-group form-stack" hidden disabled>
+                  <legend>Cấu hình Microsoft OneDrive</legend>
+                  <label>Thư mục lưu trên OneDrive<input id="bp-od-folder" type="text" value="RustPanelBackups" maxlength="160" required autocomplete="off" spellcheck="false"></label>
+                  <div class="field-group form-stack">
+                    <strong>Lấy Token tự động bằng Link cấp quyền (giống aaPanel · không cần cài rclone trên máy tính)</strong>
+                    <div class="form-grid">
+                      <label>Microsoft Application (Client) ID<input id="bp-od-client-id" type="text" maxlength="256" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autocomplete="off" spellcheck="false"></label>
+                      <label>Client Secret (bỏ trống nếu dùng Public Client)<input id="bp-od-client-secret" type="password" maxlength="256" placeholder="Tuỳ chọn" autocomplete="off"></label>
+                    </div>
+                    <div class="heading-actions">
+                      <button type="button" id="bp-od-oauth-start" class="button secondary btn-sm">1. Tạo link cấp quyền OneDrive</button>
+                      <a id="bp-od-oauth-link" class="button primary btn-sm" href="#" target="_blank" rel="noopener noreferrer" hidden>2. Mở trang đăng nhập Microsoft →</a>
+                    </div>
+                    <div id="bp-od-oauth-step2" class="form-stack" hidden>
+                      <label>3. Dán nguyên URL trình duyệt sau khi bấm Cho phép (<code>http://127.0.0.1:53682/?code=...</code>) hoặc mã code
+                        <input id="bp-od-oauth-code" type="text" placeholder="http://127.0.0.1:53682/?code=M.C510_..." autocomplete="off" spellcheck="false">
+                      </label>
+                      <div><button type="button" id="bp-od-oauth-exchange" class="button primary btn-sm">Lấy Token tự động vào ô bên dưới</button></div>
+                    </div>
+                    <details class="hint">
+                      <summary>Cách tạo Microsoft App Client ID miễn phí (1 lần)</summary>
+                      <p>1) Mở Azure Portal → <strong>App registrations → New registration</strong> (chọn Accounts in any organizational directory and personal Microsoft accounts). 2) Thêm Redirect URI loại <strong>Public client/native</strong>: <code>http://127.0.0.1:53682/</code>. 3) Copy Application (client) ID dán vào trên.</p>
+                    </details>
+                  </div>
+                  <label>OAuth Token JSON (tự điền ở bước trên hoặc dán trực tiếp từ <code>rclone authorize "onedrive"</code>)<textarea id="bp-od-token" rows="3" placeholder='{"access_token":"Ew...","refresh_token":"M.C...","token_type":"Bearer"}' required spellcheck="false"></textarea></label>
+                  <div class="form-grid">
+                    <label>Drive ID (bỏ trống để tự nhận diện)<input id="bp-od-drive-id" type="text" maxlength="128" placeholder="Tự động quét từ token" autocomplete="off" spellcheck="false"></label>
+                    <label>Loại tài khoản (tuỳ chọn)
+                      <select id="bp-od-drive-type">
+                        <option value="">Tự động nhận diện</option>
+                        <option value="personal">OneDrive Personal</option>
+                        <option value="business">OneDrive Business</option>
+                        <option value="documentLibrary">SharePoint Document Library</option>
+                      </select>
+                    </label>
+                  </div>
+                </fieldset>
+
+                <fieldset id="bp-fields-s3" class="field-group form-stack" hidden disabled>
+                  <legend>Cấu hình S3 / Cloudflare R2 / B2 / MinIO</legend>
+                  <div class="form-grid">
+                    <label>Endpoint HTTPS<input id="bp-s3-endpoint" type="url" maxlength="256" placeholder="https://&lt;account&gt;.r2.cloudflarestorage.com" required autocomplete="off" spellcheck="false"></label>
+                    <label>Region<input id="bp-s3-region" type="text" value="auto" maxlength="64" required autocomplete="off" spellcheck="false"></label>
+                  </div>
+                  <div class="form-grid">
+                    <label>Bucket<input id="bp-s3-bucket" type="text" maxlength="128" placeholder="rustpanel-backups" required autocomplete="off" spellcheck="false"></label>
+                    <label>Thư mục gốc trong bucket (tuỳ chọn)<input id="bp-s3-root" type="text" maxlength="160" placeholder="sites" autocomplete="off" spellcheck="false"></label>
+                  </div>
+                  <div class="form-grid">
+                    <label>Access Key ID<input id="bp-s3-key" type="text" maxlength="256" required autocomplete="off" spellcheck="false"></label>
+                    <label>Secret Access Key<input id="bp-s3-secret" type="password" maxlength="512" required autocomplete="off"></label>
+                  </div>
+                </fieldset>
+
+                <fieldset id="bp-fields-local" class="field-group form-stack" hidden disabled>
+                  <legend>Cấu hình kho cục bộ / NAS</legend>
+                  <label>Đường dẫn thư mục tuyệt đối (tuỳ chọn)<input id="bp-local-path" type="text" maxlength="256" placeholder="Bỏ trống để dùng /var/backups/rustpanel/..." autocomplete="off" spellcheck="false"></label>
+                </fieldset>
+
+                <label>Mật khẩu mã hoá kho rustic (bỏ trống để tự sinh mạnh 64 ký tự)
+                  <input id="bp-password" type="text" maxlength="256" placeholder="Bỏ trống để tự sinh kho mới; điền mật khẩu cũ nếu kết nối lại kho đã có" autocomplete="off" spellcheck="false">
+                </label>
+                <label class="check"><input type="checkbox" id="bp-init" checked>Tự động khởi tạo / kiểm tra kết nối kho ngay sau khi lưu</label>
+                <div><button type="submit" id="bp-submit" class="button primary btn-sm">Lưu &amp; Kết nối kho sao lưu</button></div>
+              </form>
+              <p id="backup-storage-notice" class="notice" role="status" hidden></p>
+            </div>
+          </details>
+
+          <p id="backup-config-message" class="hint" role="status"></p>
+          <div class="form-grid"><label>Website<select id="backup-site"></select></label><label>Kho sao lưu<select id="backup-profile"></select></label></div>
+          <p id="backup-source-hint" class="hint" hidden></p>
+          <div class="heading-actions"><button type="button" id="backup-now" class="button primary" disabled>Sao lưu ngay</button><button type="button" id="backup-list" class="button secondary" disabled>Xem bản sao trong kho</button></div>
+          <form id="backup-restore-form" class="field-group form-stack" hidden>
+            <label>Bản sao cần khôi phục<select id="backup-snapshot" required></select></label>
+            <p class="hint">RustPanel khôi phục vào thư mục mới trên VPS. Đường dẫn xuất hiện trong lịch sử khi hoàn tất.</p>
+            <button type="submit" class="button secondary">Khôi phục ra thư mục riêng</button>
+          </form>
+          <details class="field-group" id="recovery-section">
+            <summary>Khôi phục cả website sang VPS này</summary>
+            <p class="hint">Chọn kho ở trên rồi đọc các bản sao. RustPanel tạo site, container và volume mới. Giữ lưu lượng trên máy cũ đến khi đã đối chiếu dữ liệu.</p>
+            <button class="button secondary" id="recovery-read" type="button">Đọc các site trong kho</button>
+            <form class="form-stack" id="recovery-form" hidden>
+              <label>Bản sao nguồn<select id="recovery-source" required></select></label>
+              <div class="form-grid">
+                <label>Tên site mới<input id="recovery-target" pattern="[a-z][a-z0-9\-]{0,26}" maxlength="27" required></label>
+                <label>Tên miền đích<input id="recovery-host" maxlength="253" placeholder="shop.example.com" required></label>
+              </div>
+              <label>Cổng web nội bộ<input type="number" id="recovery-port" min="1024" max="65535" required></label>
+              <label class="check"><input type="checkbox" id="recovery-https">Cấp HTTPS cho tên miền đã trỏ về VPS đích</label>
+              <div><button class="button primary" type="submit">Khôi phục thành site mới</button></div>
+            </form>
+            <p id="recovery-status" class="notice" role="status" hidden></p>
+          </details>
+          <form id="backup-schedule-form" class="field-group form-stack">
+            <label>Giờ sao lưu hằng ngày (UTC)<input id="backup-hour" type="number" inputmode="numeric" min="0" max="23" step="1" value="20" required></label>
+            <div><button type="submit" id="backup-save-schedule" class="button secondary" disabled>Lưu lịch</button></div>
+          </form>
+          <ul id="backup-schedules" class="import-history" aria-label="Lịch đã bật"></ul>
+          <p id="backup-status" class="notice" role="status" hidden></p>
+          <section aria-labelledby="backup-history-title"><h3 id="backup-history-title">Lịch sử sao lưu và khôi phục</h3><ul id="backup-history" class="import-history"></ul><p id="backup-empty" class="hint">Chưa có lượt sao lưu hoặc khôi phục.</p></section>
+        </div>
+      </section>
     </main>
     </div>
   </div>
@@ -658,180 +973,6 @@
       <button type="submit" id="ai-chat-submit" class="button primary btn-sm">Gửi</button>
     </form>
   </aside>
-
-  <dialog id="backups-dialog" class="dialog-wide" aria-labelledby="backups-title">
-    <div class="dialog-heading"><h2 id="backups-title">Sao lưu website &amp; Kho Cloud</h2><button type="button" class="close" data-close aria-label="Đóng sao lưu">×</button></div>
-    <div class="manage-body">
-      <div class="toolbar-row">
-        <div id="backup-engine-strip" class="status-strip"></div>
-        <div class="heading-actions">
-          <button type="button" id="backup-install-rustic" class="button secondary btn-sm" hidden>Cài rustic</button>
-          <button type="button" id="backup-install-rclone" class="button secondary btn-sm" hidden>Cài rclone (Google Drive / OneDrive)</button>
-        </div>
-      </div>
-
-      <details class="field-group" id="backup-storage-section">
-        <summary><strong>Quản lý kho sao lưu (Google Drive · OneDrive · S3/R2 · Cục bộ)</strong></summary>
-        <div class="form-stack">
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead><tr><th>Tên kho</th><th>Loại</th><th>Đích lưu trữ</th><th>Thao tác</th></tr></thead>
-              <tbody id="backup-profiles-body"></tbody>
-            </table>
-          </div>
-          <p id="backup-profiles-empty" class="hint" hidden>Chưa có kho sao lưu nào. Thêm kho Google Drive, OneDrive, S3/R2 hoặc Cục bộ bên dưới.</p>
-          <div id="backup-pw-reveal" class="ai-result-creds" hidden></div>
-
-          <form id="backup-profile-form" class="form-stack">
-            <h4>Thêm / Cập nhật kho sao lưu mới</h4>
-            <div class="form-grid">
-              <label>Loại kho sao lưu
-                <select id="bp-kind">
-                  <option value="gdrive">Google Drive (qua rclone · mã hoá đầu cuối)</option>
-                  <option value="onedrive">Microsoft OneDrive (qua rclone · mã hoá đầu cuối)</option>
-                  <option value="s3">S3 / Cloudflare R2 / Backblaze B2 / MinIO</option>
-                  <option value="local">Kho cục bộ / Ổ cứng gắn ngoài (NAS)</option>
-                </select>
-              </label>
-              <label>Tên kho (ID)
-                <input id="bp-name" type="text" pattern="[a-z][a-z0-9\-]{0,31}" maxlength="32" placeholder="gdrive-main" required autocomplete="off" spellcheck="false">
-              </label>
-            </div>
-
-            <fieldset id="bp-fields-gdrive" class="field-group form-stack">
-              <legend>Cấu hình Google Drive</legend>
-              <label>Thư mục lưu trên Google Drive<input id="bp-gd-folder" type="text" value="RustPanelBackups" maxlength="160" required autocomplete="off" spellcheck="false"></label>
-              <div class="field-group form-stack">
-                <strong>Lấy Token tự động bằng Link cấp quyền (giống aaPanel · không cần cài rclone trên máy tính)</strong>
-                <div class="form-grid">
-                  <label>Google OAuth Client ID<input id="bp-gd-client-id" type="text" maxlength="256" placeholder="123456-xxx.apps.googleusercontent.com" autocomplete="off" spellcheck="false"></label>
-                  <label>Google OAuth Client Secret<input id="bp-gd-client-secret" type="password" maxlength="256" placeholder="GOCSPX-..." autocomplete="off"></label>
-                </div>
-                <div class="heading-actions">
-                  <button type="button" id="bp-gd-oauth-start" class="button secondary btn-sm">1. Tạo link cấp quyền Google Drive</button>
-                  <a id="bp-gd-oauth-link" class="button primary btn-sm" href="#" target="_blank" rel="noopener noreferrer" hidden>2. Mở trang đăng nhập Google →</a>
-                </div>
-                <div id="bp-gd-oauth-step2" class="form-stack" hidden>
-                  <label>3. Dán nguyên URL trình duyệt sau khi bấm Cho phép (<code>http://127.0.0.1:53682/?code=...</code>) hoặc mã code
-                    <input id="bp-gd-oauth-code" type="text" placeholder="http://127.0.0.1:53682/?state=...&code=4/0A..." autocomplete="off" spellcheck="false">
-                  </label>
-                  <div><button type="button" id="bp-gd-oauth-exchange" class="button primary btn-sm">Lấy Token tự động vào ô bên dưới</button></div>
-                </div>
-                <details class="hint">
-                  <summary>Cách tạo Google Client ID miễn phí (1 lần, 100% riêng tư không qua server trung gian)</summary>
-                  <p>1) Mở Google Cloud Console → bật <strong>Google Drive API</strong>. 2) Vào <strong>APIs &amp; Services → Credentials → Create Credentials → OAuth client ID → Desktop app</strong>. 3) Copy Client ID &amp; Client Secret dán vào trên (thêm Gmail của bạn vào Test users trong OAuth consent screen).</p>
-                </details>
-              </div>
-              <label>OAuth Token JSON (tự điền ở bước trên hoặc dán trực tiếp từ <code>rclone authorize "drive"</code>)<textarea id="bp-gd-token" rows="3" placeholder='{"access_token":"ya29...","refresh_token":"1//...","token_type":"Bearer"}' required spellcheck="false"></textarea></label>
-              <div class="form-grid">
-                <label>Root Folder ID (tuỳ chọn)<input id="bp-gd-root-id" type="text" maxlength="128" placeholder="Để trống nếu lưu ở My Drive" autocomplete="off" spellcheck="false"></label>
-                <label>Shared / Team Drive ID (tuỳ chọn)<input id="bp-gd-team-drive" type="text" maxlength="128" placeholder="Bỏ trống nếu dùng My Drive" autocomplete="off" spellcheck="false"></label>
-              </div>
-            </fieldset>
-
-            <fieldset id="bp-fields-onedrive" class="field-group form-stack" hidden disabled>
-              <legend>Cấu hình Microsoft OneDrive</legend>
-              <label>Thư mục lưu trên OneDrive<input id="bp-od-folder" type="text" value="RustPanelBackups" maxlength="160" required autocomplete="off" spellcheck="false"></label>
-              <div class="field-group form-stack">
-                <strong>Lấy Token tự động bằng Link cấp quyền (giống aaPanel · không cần cài rclone trên máy tính)</strong>
-                <div class="form-grid">
-                  <label>Microsoft Application (Client) ID<input id="bp-od-client-id" type="text" maxlength="256" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autocomplete="off" spellcheck="false"></label>
-                  <label>Client Secret (bỏ trống nếu dùng Public Client)<input id="bp-od-client-secret" type="password" maxlength="256" placeholder="Tuỳ chọn" autocomplete="off"></label>
-                </div>
-                <div class="heading-actions">
-                  <button type="button" id="bp-od-oauth-start" class="button secondary btn-sm">1. Tạo link cấp quyền OneDrive</button>
-                  <a id="bp-od-oauth-link" class="button primary btn-sm" href="#" target="_blank" rel="noopener noreferrer" hidden>2. Mở trang đăng nhập Microsoft →</a>
-                </div>
-                <div id="bp-od-oauth-step2" class="form-stack" hidden>
-                  <label>3. Dán nguyên URL trình duyệt sau khi bấm Cho phép (<code>http://127.0.0.1:53682/?code=...</code>) hoặc mã code
-                    <input id="bp-od-oauth-code" type="text" placeholder="http://127.0.0.1:53682/?code=M.C510_..." autocomplete="off" spellcheck="false">
-                  </label>
-                  <div><button type="button" id="bp-od-oauth-exchange" class="button primary btn-sm">Lấy Token tự động vào ô bên dưới</button></div>
-                </div>
-                <details class="hint">
-                  <summary>Cách tạo Microsoft App Client ID miễn phí (1 lần)</summary>
-                  <p>1) Mở Azure Portal → <strong>App registrations → New registration</strong> (chọn Accounts in any organizational directory and personal Microsoft accounts). 2) Thêm Redirect URI loại <strong>Public client/native</strong>: <code>http://127.0.0.1:53682/</code>. 3) Copy Application (client) ID dán vào trên.</p>
-                </details>
-              </div>
-              <label>OAuth Token JSON (tự điền ở bước trên hoặc dán trực tiếp từ <code>rclone authorize "onedrive"</code>)<textarea id="bp-od-token" rows="3" placeholder='{"access_token":"Ew...","refresh_token":"M.C...","token_type":"Bearer"}' required spellcheck="false"></textarea></label>
-              <div class="form-grid">
-                <label>Drive ID (bỏ trống để tự nhận diện)<input id="bp-od-drive-id" type="text" maxlength="128" placeholder="Tự động quét từ token" autocomplete="off" spellcheck="false"></label>
-                <label>Loại tài khoản (tuỳ chọn)
-                  <select id="bp-od-drive-type">
-                    <option value="">Tự động nhận diện</option>
-                    <option value="personal">OneDrive Personal</option>
-                    <option value="business">OneDrive Business</option>
-                    <option value="documentLibrary">SharePoint Document Library</option>
-                  </select>
-                </label>
-              </div>
-            </fieldset>
-
-            <fieldset id="bp-fields-s3" class="field-group form-stack" hidden disabled>
-              <legend>Cấu hình S3 / Cloudflare R2 / B2 / MinIO</legend>
-              <div class="form-grid">
-                <label>Endpoint HTTPS<input id="bp-s3-endpoint" type="url" maxlength="256" placeholder="https://&lt;account&gt;.r2.cloudflarestorage.com" required autocomplete="off" spellcheck="false"></label>
-                <label>Region<input id="bp-s3-region" type="text" value="auto" maxlength="64" required autocomplete="off" spellcheck="false"></label>
-              </div>
-              <div class="form-grid">
-                <label>Bucket<input id="bp-s3-bucket" type="text" maxlength="128" placeholder="rustpanel-backups" required autocomplete="off" spellcheck="false"></label>
-                <label>Thư mục gốc trong bucket (tuỳ chọn)<input id="bp-s3-root" type="text" maxlength="160" placeholder="sites" autocomplete="off" spellcheck="false"></label>
-              </div>
-              <div class="form-grid">
-                <label>Access Key ID<input id="bp-s3-key" type="text" maxlength="256" required autocomplete="off" spellcheck="false"></label>
-                <label>Secret Access Key<input id="bp-s3-secret" type="password" maxlength="512" required autocomplete="off"></label>
-              </div>
-            </fieldset>
-
-            <fieldset id="bp-fields-local" class="field-group form-stack" hidden disabled>
-              <legend>Cấu hình kho cục bộ / NAS</legend>
-              <label>Đường dẫn thư mục tuyệt đối (tuỳ chọn)<input id="bp-local-path" type="text" maxlength="256" placeholder="Bỏ trống để dùng /var/backups/rustpanel/..." autocomplete="off" spellcheck="false"></label>
-            </fieldset>
-
-            <label>Mật khẩu mã hoá kho rustic (bỏ trống để tự sinh mạnh 64 ký tự)
-              <input id="bp-password" type="text" maxlength="256" placeholder="Bỏ trống để tự sinh kho mới; điền mật khẩu cũ nếu kết nối lại kho đã có" autocomplete="off" spellcheck="false">
-            </label>
-            <label class="check"><input type="checkbox" id="bp-init" checked>Tự động khởi tạo / kiểm tra kết nối kho ngay sau khi lưu</label>
-            <div><button type="submit" id="bp-submit" class="button primary btn-sm">Lưu &amp; Kết nối kho sao lưu</button></div>
-          </form>
-          <p id="backup-storage-notice" class="notice" role="status" hidden></p>
-        </div>
-      </details>
-
-      <p id="backup-config-message" class="hint" role="status"></p>
-      <div class="form-grid"><label>Website<select id="backup-site"></select></label><label>Kho sao lưu<select id="backup-profile"></select></label></div>
-      <p id="backup-source-hint" class="hint" hidden></p>
-      <div class="heading-actions"><button type="button" id="backup-now" class="button primary" disabled>Sao lưu ngay</button><button type="button" id="backup-list" class="button secondary" disabled>Xem bản sao trong kho</button></div>
-      <form id="backup-restore-form" class="field-group form-stack" hidden>
-        <label>Bản sao cần khôi phục<select id="backup-snapshot" required></select></label>
-        <p class="hint">RustPanel khôi phục vào thư mục mới trên VPS. Đường dẫn xuất hiện trong lịch sử khi hoàn tất.</p>
-        <button type="submit" class="button secondary">Khôi phục ra thư mục riêng</button>
-      </form>
-      <details class="field-group" id="recovery-section">
-        <summary>Khôi phục cả website sang VPS này</summary>
-        <p class="hint">Chọn kho ở trên rồi đọc các bản sao. RustPanel tạo site, container và volume mới. Giữ lưu lượng trên máy cũ đến khi đã đối chiếu dữ liệu.</p>
-        <button class="button secondary" id="recovery-read" type="button">Đọc các site trong kho</button>
-        <form class="form-stack" id="recovery-form" hidden>
-          <label>Bản sao nguồn<select id="recovery-source" required></select></label>
-          <div class="form-grid">
-            <label>Tên site mới<input id="recovery-target" pattern="[a-z][a-z0-9\-]{0,26}" maxlength="27" required></label>
-            <label>Tên miền đích<input id="recovery-host" maxlength="253" placeholder="shop.example.com" required></label>
-          </div>
-          <label>Cổng web nội bộ<input type="number" id="recovery-port" min="1024" max="65535" required></label>
-          <label class="check"><input type="checkbox" id="recovery-https">Cấp HTTPS cho tên miền đã trỏ về VPS đích</label>
-          <div><button class="button primary" type="submit">Khôi phục thành site mới</button></div>
-        </form>
-        <p id="recovery-status" class="notice" role="status" hidden></p>
-      </details>
-      <form id="backup-schedule-form" class="field-group form-stack">
-        <label>Giờ sao lưu hằng ngày (UTC)<input id="backup-hour" type="number" inputmode="numeric" min="0" max="23" step="1" value="20" required></label>
-        <div><button type="submit" id="backup-save-schedule" class="button secondary" disabled>Lưu lịch</button></div>
-      </form>
-      <ul id="backup-schedules" class="import-history" aria-label="Lịch đã bật"></ul>
-      <p id="backup-status" class="notice" role="status" hidden></p>
-      <section aria-labelledby="backup-history-title"><h3 id="backup-history-title">Lịch sử sao lưu và khôi phục</h3><ul id="backup-history" class="import-history"></ul><p id="backup-empty" class="hint">Chưa có lượt sao lưu hoặc khôi phục.</p></section>
-    </div>
-  </dialog>
 
   <dialog id="import-dialog" aria-labelledby="import-title">
     <div class="dialog-heading"><h2 id="import-title">Nhập từ panel cũ</h2><button type="button" class="close" data-close aria-label="Đóng">×</button></div>
@@ -903,6 +1044,13 @@
       </fieldset>
       <label>Giao thức website<select id="site-ssl"><option value="none">HTTP</option><option value="lets_encrypt">HTTPS với Let’s Encrypt</option></select></label>
       <p id="tls-hint" class="hint" hidden>Trỏ DNS của tên miền về VPS và mở cổng 80 để cấp chứng chỉ.</p>
+      <fieldset class="field-group form-stack">
+        <legend>Cơ sở dữ liệu đi kèm (kiểu aaPanel)</legend>
+        <label class="check"><input id="create-with-db" type="checkbox">Tạo luôn Database &amp; User tự sinh mật khẩu kèm website</label>
+        <div id="create-db-wrap" hidden>
+          <label>Hệ quản trị DB<select id="create-db-engine"><option value="mariadb">MariaDB / MySQL</option><option value="postgres">PostgreSQL</option></select></label>
+        </div>
+      </fieldset>
       </div>
       <p id="create-notice" class="notice" role="status" hidden></p>
       <div class="dialog-footer"><button type="button" class="button secondary" data-close>Đóng</button><button type="submit" id="create-submit" class="button primary">Tạo và triển khai</button></div>
@@ -912,7 +1060,7 @@
   <dialog id="manage-dialog" aria-labelledby="manage-title">
     <header class="dialog-heading"><h2 id="manage-title"></h2><button type="button" class="close" data-close aria-label="Đóng quản lý website">×</button></header>
     <div class="manage-body">
-      <dl class="site-facts"><dt>Tên miền</dt><dd id="manage-host"></dd><dt>Loại website</dt><dd id="manage-runtime"></dd><dt>Trạng thái</dt><dd><span id="manage-state" class="state"></span></dd><dt>Thư mục gốc</dt><dd id="manage-root" class="mono"></dd></dl>
+      <dl class="site-facts"><dt>Tên miền</dt><dd id="manage-host"></dd><dt>Loại website</dt><dd id="manage-runtime"></dd><dt>Trạng thái</dt><dd><span id="manage-state" class="state"></span></dd><dt>Chứng chỉ SSL</dt><dd id="manage-ssl-fact" class="mono muted">Đang kiểm tra…</dd><dt>Thư mục gốc</dt><dd id="manage-root" class="mono"></dd></dl>
       <p id="manage-message" class="site-message" hidden></p>
       <p id="manage-operation" class="op-id" hidden></p>
       <p id="control-hint" class="hint" hidden></p>
@@ -922,6 +1070,7 @@
       <div class="heading-actions">
         <button type="button" class="button secondary" id="manage-files-btn">Quản lý tệp</button>
         <button type="button" class="button secondary" id="manage-env-btn">Biến môi trường (.env)</button>
+        <button type="button" class="button secondary" id="manage-ssl-btn">Chứng chỉ SSL tuỳ chỉnh</button>
         <button type="button" class="button secondary" id="manage-logs-btn">Xem nhật ký</button>
         <button type="button" class="button secondary" id="manage-edit-btn">Sửa cấu hình</button>
         <button type="button" class="button danger" id="manage-delete-btn">Xoá website</button>
@@ -947,7 +1096,29 @@
     <header class="dialog-heading"><h2 id="site-edit-title">Sửa cấu hình website</h2><button type="button" class="close" data-close aria-label="Đóng sửa cấu hình">×</button></header>
     <form id="site-edit-form" class="dialog-form">
       <label>Tên miền (mỗi tên miền 1 dòng hoặc cách nhau bởi dấu phẩy)<textarea id="edit-hostnames" rows="3" required autocapitalize="none" spellcheck="false"></textarea></label>
-      <label>Giao thức website<select id="edit-ssl"><option value="none">HTTP</option><option value="lets_encrypt">HTTPS với Let’s Encrypt</option></select></label>
+      <label>Giao thức website<select id="edit-ssl"><option value="none">HTTP</option><option value="lets_encrypt">HTTPS với Let’s Encrypt</option><option value="custom">HTTPS chứng chỉ tuỳ chỉnh (Cloudflare Origin / PEM)</option></select></label>
+      <div class="form-grid">
+        <label>URL Rewrite Preset
+          <select id="edit-rewrite">
+            <option value="">Mặc định theo loại site</option>
+            <option value="wordpress">WordPress (Pretty Permalinks)</option>
+            <option value="laravel">Laravel (/public + index.php)</option>
+            <option value="spa">SPA / React / Vue (/index.html)</option>
+            <option value="php_clean">PHP Clean URL (bỏ .php)</option>
+          </select>
+        </label>
+        <label>Điều hướng 301 www
+          <select id="edit-redirect">
+            <option value="">Không điều hướng</option>
+            <option value="to_non_www">www → tên miền gốc (non-www)</option>
+            <option value="to_www">tên miền gốc → www</option>
+          </select>
+        </label>
+      </div>
+      <label>Giới hạn dung lượng upload Nginx (MiB, 1–512)<input id="edit-max-upload" type="number" min="1" max="512" value="64" inputmode="numeric"></label>
+      <label>Reverse Proxy phụ theo đường dẫn (tuỳ chọn, mỗi dòng: <code>/api/ http://127.0.0.1:8000</code>)
+        <textarea id="edit-extra-proxy" rows="3" placeholder="/api/ http://127.0.0.1:8000&#10;/ws/ http://127.0.0.1:8001 ws" autocapitalize="none" spellcheck="false"></textarea>
+      </label>
       <div id="edit-memory-wrap" hidden><label>Giới hạn RAM (MiB, nhập 0 để không giới hạn)<input id="edit-memory" type="number" min="0" max="4294967295" step="1" inputmode="numeric"></label></div>
       <div id="edit-branch-wrap" hidden><label>Nhánh Git triển khai<input id="edit-branch" type="text" maxlength="128" autocapitalize="none" spellcheck="false"></label></div>
       <div id="edit-spa-wrap" hidden><label class="check"><input id="edit-spa" type="checkbox">Dùng index.html cho đường dẫn của ứng dụng SPA</label></div>
@@ -1014,6 +1185,35 @@
     <div class="manage-body">
       <pre id="service-logs-output" class="log-output"></pre>
     </div>
+  </dialog>
+
+  <dialog id="site-ssl-dialog" class="dialog-wide" aria-labelledby="site-ssl-title">
+    <header class="dialog-heading"><h2 id="site-ssl-title">Cài chứng chỉ SSL tuỳ chỉnh (Cloudflare Origin / Wildcard)</h2><button type="button" class="close" data-close aria-label="Đóng">×</button></header>
+    <form id="site-ssl-form" class="dialog-form">
+      <p class="hint">Dán chứng chỉ <strong>Certificate (PEM / Fullchain)</strong> và <strong>Private Key (PEM)</strong>. RustPanel xác thực khớp cặp bằng OpenSSL trước khi lưu và tự bật HTTPS.</p>
+      <label>Certificate PEM (fullchain.pem)<textarea id="site-ssl-cert" class="code-editor" rows="7" required spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"></textarea></label>
+      <label>Private Key PEM (privkey.pem)<textarea id="site-ssl-key" class="code-editor" rows="7" required spellcheck="false" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea></label>
+      <label class="check"><input id="site-ssl-activate" type="checkbox" checked>Kích hoạt ngay HTTPS bằng chứng chỉ này và triển khai lại Nginx</label>
+      <p id="site-ssl-notice" class="notice" role="status" hidden></p>
+      <div class="dialog-footer"><button type="button" class="button secondary" data-close>Đóng</button><button type="submit" id="site-ssl-submit" class="button primary">Lưu &amp; Cài chứng chỉ SSL</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="app-install-dialog" aria-labelledby="app-install-title">
+    <header class="dialog-heading"><h2 id="app-install-title">Cài đặt ứng dụng</h2><button type="button" class="close" data-close aria-label="Đóng">×</button></header>
+    <form id="app-install-form" class="dialog-form">
+      <p id="app-install-desc" class="hint"></p>
+      <div class="form-grid">
+        <label>Tên Stack<input id="app-install-stack" type="text" pattern="[a-z0-9-]{1,48}" maxlength="48" required autocomplete="off" spellcheck="false"></label>
+        <label>Cổng nội bộ (127.0.0.1)<input id="app-install-port" type="number" min="1024" max="65535" required inputmode="numeric"></label>
+      </div>
+      <div id="app-install-secret-wrap">
+        <label><span id="app-install-secret-label">Mật khẩu</span><input id="app-install-secret" type="text" maxlength="128" placeholder="Để trống để tự sinh mạnh 24 ký tự" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <p id="app-install-hint" class="hint"></p>
+      <p id="app-install-notice" class="notice" role="status" hidden></p>
+      <div class="dialog-footer"><button type="button" class="button secondary" data-close>Đóng</button><button type="submit" id="app-install-submit" class="button primary">Cài đặt ngay</button></div>
+    </form>
   </dialog>
   <template id="site-row">
     <li class="site-row"><div class="site-identity"><strong class="row-name"></strong><span class="row-host"></span></div><span class="row-runtime"></span><span class="row-state state"></span><button type="button" class="button secondary row-manage">Quản lý</button></li>

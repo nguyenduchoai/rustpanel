@@ -89,6 +89,7 @@ pub(super) async fn recover(
         speed_boost: false,
         custom_vhost: None,
         waf_mode: Default::default(),
+        nginx_options: Default::default(),
     };
     local_site::validate(&site)
         .map_err(|message| ApiError::new(StatusCode::BAD_REQUEST, message))?;

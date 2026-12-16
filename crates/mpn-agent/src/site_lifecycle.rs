@@ -9,6 +9,129 @@ pub(crate) fn cert_dir(name: &str, mode: &SslMode) -> String {
     }
 }
 
+/// Cài chứng chỉ SSL tuỳ chỉnh (Cloudflare Origin Certificate / Wildcard / Commercial SSL)
+/// vào `/etc/mpn/certs/<site_name>/{fullchain.pem, privkey.pem}` sau khi kiểm tra hợp lệ bằng OpenSSL.
+pub fn install_custom_ssl(site_name: &str, cert_pem: &str, key_pem: &str) -> Result<serde_json::Value, String> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+
+    let cert = cert_pem.trim();
+    let key = key_pem.trim();
+    if !cert.contains("-----BEGIN CERTIFICATE-----") || !cert.contains("-----END CERTIFICATE-----") {
+        return Err("Chứng chỉ PEM không hợp lệ (thiếu BEGIN/END CERTIFICATE).".into());
+    }
+    if !key.contains("-----BEGIN ") || !key.contains("PRIVATE KEY-----") {
+        return Err("Khoá bí mật Private Key PEM không hợp lệ.".into());
+    }
+    if cert.len() > 128 * 1024 || key.len() > 64 * 1024 {
+        return Err("Kích thước tệp chứng chỉ hoặc khoá bí mật quá lớn.".into());
+    }
+
+    // Xác thực bằng openssl trước khi ghi xuống đĩa
+    let run_openssl = |args: &[&str], stdin_data: &str| -> Result<String, String> {
+        let mut child = Command::new("openssl")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Không chạy được openssl: {e}"))?;
+        if let Some(mut sin) = child.stdin.take() {
+            let _ = sin.write_all(stdin_data.as_bytes());
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+
+    let cert_pub = run_openssl(&["x509", "-pubkey", "-noout"], cert)
+        .map_err(|e| format!("Chứng chỉ PEM không hợp lệ: {e}"))?;
+    let key_pub = run_openssl(&["pkey", "-pubout"], key)
+        .map_err(|e| format!("Private Key PEM không hợp lệ: {e}"))?;
+    if cert_pub != key_pub {
+        return Err("Certificate PEM và Private Key không khớp cặp với nhau.".into());
+    }
+
+    let dir = cert_dir(site_name, &SslMode::Custom);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Không tạo được thư mục {dir}: {e}"))?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("Không đặt quyền thư mục chứng chỉ: {e}"))?;
+    let fullchain_path = Path::new(&dir).join("fullchain.pem");
+    let privkey_path = Path::new(&dir).join("privkey.pem");
+    crate::atomic_file::replace(&fullchain_path, format!("{cert}\n").as_bytes(), 0o644)
+        .map_err(|e| format!("Không ghi được fullchain.pem: {e}"))?;
+    crate::atomic_file::replace(&privkey_path, format!("{key}\n").as_bytes(), 0o600)
+        .map_err(|e| format!("Không ghi được privkey.pem: {e}"))?;
+
+    let info = inspect_site_ssl(site_name, &SslMode::Custom);
+    Ok(serde_json::json!({
+        "message": format!("Đã cài chứng chỉ SSL tuỳ chỉnh cho '{site_name}'."),
+        "ssl": info,
+    }))
+}
+
+/// Kiểm tra ngày hết hạn & thông tin chứng chỉ SSL hiện có của site.
+pub fn inspect_site_ssl(site_name: &str, mode: &SslMode) -> serde_json::Value {
+    let dir = cert_dir(site_name, mode);
+    let cert_path = Path::new(&dir).join("fullchain.pem");
+    if !cert_path.is_file() {
+        return serde_json::json!({
+            "has_cert": false,
+            "mode": mode,
+        });
+    }
+    let out = Command::new("openssl")
+        .args([
+            "x509",
+            "-in",
+            &cert_path.to_string_lossy(),
+            "-noout",
+            "-enddate",
+            "-subject",
+            "-issuer",
+        ])
+        .output();
+    let Ok(out) = out else {
+        return serde_json::json!({ "has_cert": true, "mode": mode });
+    };
+    if !out.status.success() {
+        return serde_json::json!({ "has_cert": true, "mode": mode });
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut not_after = String::new();
+    let mut subject = String::new();
+    let mut issuer = String::new();
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("notAfter=") {
+            not_after = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("subject=") {
+            subject = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("issuer=") {
+            issuer = v.trim().to_string();
+        }
+    }
+    let days_remaining = parse_openssl_enddate_days(&not_after);
+    serde_json::json!({
+        "has_cert": true,
+        "mode": mode,
+        "not_after": not_after,
+        "days_remaining": days_remaining,
+        "subject": subject,
+        "issuer": issuer,
+    })
+}
+
+fn parse_openssl_enddate_days(raw: &str) -> Option<i64> {
+    // OpenSSL format: "Mar 15 12:34:56 2027 GMT" (single-digit day may have extra space)
+    let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let parsed = chrono::NaiveDateTime::parse_from_str(&normalized, "%b %e %H:%M:%S %Y GMT").ok()?;
+    let end = parsed.and_utc();
+    Some((end - chrono::Utc::now()).num_days())
+}
+
 pub(crate) fn certificate(name: &str, hosts: &[String], mode: &SslMode) -> Result<String, String> {
     if *mode == SslMode::LetsEncrypt {
         // The authenticator provisions a temporary HTTP-01 challenge and restores Nginx
