@@ -342,3 +342,35 @@ async fn imported_site_retries_preserve_job_and_https_is_recorded_only_on_succes
         409
     );
 }
+
+#[tokio::test]
+async fn registry_written_before_a_schema_field_existed_still_loads() {
+    let dir = dir();
+    let sock = dir.path().join("sock");
+    let _root = Helper::listen(&sock);
+    let app = manager(dir.path(), &sock).unwrap();
+    app.create(site("web", "www.example.com", 2000), None)
+        .await
+        .unwrap();
+    drop(app);
+
+    // Rewrite the store the way an older release would have: no `nginx_options` on the
+    // site config, checksum over those exact bytes.
+    let path = dir.path().join("state/sites.json");
+    let mut envelope: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let sites = envelope["state"]["sites"].as_object_mut().unwrap();
+    for record in sites.values_mut() {
+        assert!(record["config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("nginx_options")
+            .is_some());
+    }
+    let state = serde_json::to_string(&envelope["state"]).unwrap();
+    let sha = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(state.as_bytes()));
+    fs::write(&path, format!(r#"{{"sha256":"{sha}","state":{state}}}"#)).unwrap();
+
+    let reopened = manager(dir.path(), &sock).unwrap();
+    assert_eq!(reopened.list().await.unwrap()[0].name, "web");
+}

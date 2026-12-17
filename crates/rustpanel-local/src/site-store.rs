@@ -17,11 +17,24 @@ fn invalid() -> SiteError {
     SiteError::new(503, STORE_ERROR)
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
     sha256: String,
-    state: Registry,
+    state: Box<serde_json::value::RawValue>,
+}
+
+// The checksum covers the state bytes exactly as stored. Re-serialising the parsed
+// registry would add every field a newer release defaults, so each upgrade that grows
+// the schema would look like tampering and lock the panel out of its own sites.
+fn decode(reader: impl Read) -> Result<Registry, SiteError> {
+    let envelope: Envelope =
+        serde_json::from_reader(io::BufReader::new(reader.take(MAX_STORE_BYTES + 1)))
+            .map_err(|_| invalid())?;
+    if envelope.sha256 != hex::encode(Sha256::digest(envelope.state.get())) {
+        return Err(invalid());
+    }
+    serde_json::from_str(envelope.state.get()).map_err(|_| invalid())
 }
 
 pub(super) struct Store {
@@ -163,16 +176,11 @@ impl Store {
         if private_file(&file)?.len() > MAX_STORE_BYTES {
             return Err(invalid());
         }
-        let envelope: Envelope =
-            serde_json::from_reader(io::BufReader::new(file.take(MAX_STORE_BYTES + 1)))
-                .map_err(|_| invalid())?;
-        let payload = serde_json::to_vec(&envelope.state).map_err(|_| invalid())?;
-        if envelope.sha256 != hex::encode(Sha256::digest(payload))
-            || !envelope.state.valid(self.installation)
-        {
+        let state = decode(file)?;
+        if !state.valid(self.installation) {
             return Err(invalid());
         }
-        Ok(envelope.state)
+        Ok(state)
     }
 
     fn write(&self, registry: &Registry, fresh: bool) -> Result<(), SiteError> {
@@ -225,14 +233,7 @@ impl Store {
         {
             return Err(invalid());
         }
-        let envelope: Envelope =
-            serde_json::from_reader(io::BufReader::new(file.take(MAX_STORE_BYTES + 1)))
-                .map_err(|_| invalid())?;
-        let payload = serde_json::to_vec(&envelope.state).map_err(|_| invalid())?;
-        if envelope.sha256 != hex::encode(Sha256::digest(payload)) {
-            return Err(invalid());
-        }
-        Ok(envelope.state)
+        decode(file)
     }
 
     pub(super) fn read<T>(

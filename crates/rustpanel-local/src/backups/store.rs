@@ -16,12 +16,21 @@ pub(super) struct Store {
     lock: Mutex<()>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct Envelope {
     version: u8,
     sha256: String,
     history: History,
+}
+
+// Read side keeps the history bytes as stored: the checksum must not depend on how a
+// newer release would re-serialise fields it added with defaults.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedEnvelope {
+    version: u8,
+    sha256: String,
+    history: Box<serde_json::value::RawValue>,
 }
 
 impl Store {
@@ -56,16 +65,16 @@ impl Store {
         {
             return Err(invalid());
         }
-        let saved: Envelope =
+        let saved: SavedEnvelope =
             serde_json::from_reader(std::io::BufReader::new(f)).map_err(|_| invalid())?;
-        let bytes = serde_json::to_vec(&saved.history).map_err(|_| invalid())?;
-        if saved.version != 1
-            || !saved.history.valid()
-            || hex::encode(Sha256::digest(bytes)) != saved.sha256
-        {
+        if saved.version != 1 || hex::encode(Sha256::digest(saved.history.get())) != saved.sha256 {
             return Err(invalid());
         }
-        Ok((saved.history, false))
+        let history: History = serde_json::from_str(saved.history.get()).map_err(|_| invalid())?;
+        if !history.valid() {
+            return Err(invalid());
+        }
+        Ok((history, false))
     }
 
     fn write(&self, history: History, fresh: bool) -> Result<()> {
