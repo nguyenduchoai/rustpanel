@@ -34,11 +34,20 @@ let creating = false;
 let selected = null;
 let haveOverview = false;
 
+const toastNoticeIds = new Set([
+  "dashboard-status", "dashboard-error", "manage-notice", "deployments-notice",
+  "obs-notice", "users-notice", "db-notice", "apps-notice", "files-notice",
+]);
+
 function notice(id, message = "", error = false) {
   const el = byId(id);
+  if (!el) return;
   el.textContent = message;
   el.classList.toggle("error", error);
   el.hidden = !message;
+  if (message && toastNoticeIds.has(id) && !message.startsWith("Đang ")) {
+    window.rustpanelToast?.(message, error ? "error" : "success");
+  }
 }
 
 function errorWithStatus(message, status) {
@@ -235,7 +244,10 @@ function meter(name, value, detail, percentage) {
   byId(name + "-detail").textContent = detail;
   const el = byId(name + "-meter");
   el.hidden = !validNumber(percentage);
-  if (!el.hidden) el.value = Math.min(100, percentage);
+  if (!el.hidden) {
+    el.value = Math.min(100, percentage);
+    el.dataset.level = percentage >= 85 ? "high" : percentage >= 70 ? "warn" : "ok";
+  }
 }
 
 function capacity(name, used, total, format) {
@@ -558,11 +570,56 @@ function renderSites() {
     if (!row) {
       row = byId("site-row").content.firstElementChild.cloneNode(true);
       row.querySelector(".row-name").textContent = site.name;
+      const avatar = row.querySelector(".site-avatar");
+      if (avatar) avatar.textContent = site.name.slice(0, 2).toUpperCase();
       const manage = row.querySelector(".row-manage");
       manage.setAttribute("aria-label", "Quản lý " + site.name);
       manage.addEventListener("click", () => openDetails(site.name));
+      row.querySelector(".row-logs")?.addEventListener("click", () => window.rustpanelOpenSiteLogs?.(site.name));
+      row.querySelector(".row-files")?.addEventListener("click", () => {
+        document.dispatchEvent(new CustomEvent("rustpanel-open-files", { detail: { site: site.name } }));
+      });
+      row.querySelector(".row-deploy")?.addEventListener("click", async () => {
+        if (!session?.can_write || busySites.has(site.name)) return;
+        const active = session;
+        busySites.add(site.name);
+        renderSites();
+        notice("dashboard-status", "Đang triển khai lại " + site.name + "…");
+        try {
+          const summary = await writeSite("sites/" + encodeURIComponent(site.name) + "/redeploy", {}, active);
+          if (session !== active) return;
+          postResult(summary, active);
+          notice("dashboard-status", "Đã gửi lệnh triển khai lại " + site.name + ".", summary.status === "failed");
+        } catch (err) {
+          if (session === active) notice("dashboard-status", err.message, true);
+        } finally {
+          busySites.delete(site.name);
+          renderSites();
+        }
+      });
       rows.set(site.name, row);
       byId("site-list").append(row);
+    }
+    const pills = row.querySelector(".site-meta-pills");
+    if (pills) {
+      pills.replaceChildren();
+      if (site.ssl_mode && site.ssl_mode !== "none") {
+        const p = document.createElement("span");
+        p.className = "mini-pill ssl";
+        p.textContent = "HTTPS";
+        pills.append(p);
+      }
+      if (site.git_branch) {
+        const p = document.createElement("span");
+        p.className = "mini-pill";
+        p.textContent = site.git_branch;
+        pills.append(p);
+      }
+    }
+    const deployBtn = row.querySelector(".row-deploy");
+    if (deployBtn) {
+      deployBtn.hidden = !session?.can_write;
+      deployBtn.disabled = busySites.has(site.name) || site.status === "pending";
     }
     renderHost(row.querySelector(".row-host"), site);
     row.querySelector(".row-runtime").textContent = runtimeLabel(site.runtime);
@@ -946,6 +1003,23 @@ byId("open-backups-nav")?.addEventListener("click", (e) => {
   byId("open-backups")?.click();
 });
 
+let rawSiteLogs = "";
+function renderFilteredSiteLogs() {
+  const out = byId("site-logs-output");
+  if (!out) return;
+  const q = (byId("site-logs-filter")?.value || "").trim().toLowerCase();
+  if (!rawSiteLogs) {
+    out.textContent = "(Chưa có dữ liệu nhật ký)";
+    return;
+  }
+  if (!q) {
+    out.textContent = rawSiteLogs;
+    return;
+  }
+  const matched = rawSiteLogs.split("\n").filter((line) => line.toLowerCase().includes(q));
+  out.textContent = matched.length ? matched.join("\n") : `(Không có dòng log nào chứa "${q}")`;
+}
+
 async function loadSiteLogs(name) {
   const kind = byId("site-logs-kind").value;
   notice("site-logs-notice", "Đang tải nhật ký…");
@@ -954,12 +1028,29 @@ async function loadSiteLogs(name) {
     const res = await request("sites/" + encodeURIComponent(name) + "/logs?kind=" + encodeURIComponent(kind) + "&tail=200", { active: session });
     notice("site-logs-notice");
     byId("site-logs-source").textContent = res.source ? "Nguồn: " + res.source : "";
-    byId("site-logs-output").textContent = res.logs || "(Chưa có dữ liệu nhật ký)";
+    rawSiteLogs = res.logs || "";
+    renderFilteredSiteLogs();
   } catch (error) {
     notice("site-logs-notice", error.message, true);
+    rawSiteLogs = "";
     byId("site-logs-output").textContent = "";
   }
 }
+
+byId("site-logs-filter")?.addEventListener("input", renderFilteredSiteLogs);
+byId("site-logs-wrap")?.addEventListener("change", () => {
+  byId("site-logs-output")?.classList.toggle("nowrap", !byId("site-logs-wrap").checked);
+});
+byId("site-logs-copy")?.addEventListener("click", async () => {
+  const text = byId("site-logs-output")?.textContent || "";
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    window.rustpanelToast?.("Đã sao chép nhật ký vào clipboard.", "success");
+  } catch {
+    window.rustpanelToast?.("Không tự sao chép được — hãy bôi đen và copy thủ công.", "error");
+  }
+});
 
 byId("manage-logs-btn")?.addEventListener("click", () => {
   if (!selected || !session) return;
@@ -1310,6 +1401,9 @@ for (const host of document.querySelectorAll(".host-value")) host.textContent = 
 
   showView(location.hash.replace("#", "") || "overview", { updateHash: false });
 })();
+
+window.rustpanelGetSites = () => Array.from(sites.values());
+window.rustpanelRefresh = () => refresh();
 
 configureForm();
 checkSession();

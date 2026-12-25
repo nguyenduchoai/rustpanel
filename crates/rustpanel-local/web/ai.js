@@ -672,7 +672,8 @@
   });
 
   document.addEventListener("keydown", (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") {
+      if (!session?.is_admin) return;
       e.preventDefault();
       if (drawer.hidden) openDrawer();
       else closeDrawer();

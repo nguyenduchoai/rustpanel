@@ -3,12 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <meta name="theme-color" content="#20312f">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#121c19">
   <title>RustPanel · Quản trị VPS</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/panel/assets/app.css">
   <script src="/panel/assets/app.js" defer></script>
+  <script src="/panel/assets/ui.js" defer></script>
   <script src="/panel/assets/settings.js" defer></script>
   <script src="/panel/assets/migrations.js" defer></script>
   <script src="/panel/assets/backups.js" defer></script>
@@ -68,7 +69,7 @@
     <aside id="app-sidebar" class="sidebar" aria-label="Điều hướng chính">
       <div class="sidebar-head">
         <a href="#overview" class="wordmark" id="sidebar-brand" title="Tổng quan máy chủ"><span class="brand-mark" aria-hidden="true"></span><span class="brand-text">RustPanel</span></a>
-        <span class="version-pill">v1.7.0</span>
+        <span class="version-pill">v1.8.0</span>
       </div>
       <nav id="sidebar-nav" class="sidebar-nav" aria-label="Điều hướng bảng quản trị">
         <div class="nav-group">
@@ -107,8 +108,17 @@
       <div class="topbar-inner">
         <button type="button" id="sidebar-mobile-btn" class="topbar-menu-btn" aria-label="Mở menu">☰ Menu</button>
         <div class="topbar-host"><span class="host-symbol" aria-hidden="true">›_</span><span class="host-value"></span></div>
+        <button type="button" id="open-cmd-palette" class="topbar-search-btn" title="Tìm nhanh Website, trang hoặc lệnh (⌘K)">
+          <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="topbar-search-label">Tìm nhanh…</span>
+          <kbd>⌘K</kbd>
+        </button>
         <div class="account">
-          <button type="button" id="open-ai-drawer" class="ai-launch-btn">Trợ lý AI <kbd>⌘K</kbd></button>
+          <button type="button" id="theme-toggle-btn" class="theme-toggle-btn" title="Đổi giao diện Sáng / Tối / Tự động">
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+            <span class="theme-label">Auto</span>
+          </button>
+          <button type="button" id="open-ai-drawer" class="ai-launch-btn">Trợ lý AI <kbd>⌘J</kbd></button>
           <span id="account-name"></span>
           <span id="account-role-badge" class="state" hidden></span>
           <button type="button" id="open-settings">Cài đặt<span id="settings-unread"></span></button>
@@ -557,7 +567,7 @@
             <div class="toolbar-row">
               <div>
                 <h3>Cập nhật RustPanel ngay trên Web (1-Click · xác thực SHA-256)</h3>
-                <p id="sys-update-status" class="hint">Đang chạy phiên bản <strong>v1.7.0</strong>. Bấm kiểm tra để xem bản phát hành mới nhất trên GitHub.</p>
+                <p id="sys-update-status" class="hint">Đang chạy phiên bản <strong>v1.8.0</strong>. Bấm kiểm tra để xem bản phát hành mới nhất trên GitHub.</p>
               </div>
               <div class="heading-actions">
                 <button type="button" id="sys-update-check-btn" class="button secondary btn-sm">Kiểm tra bản mới</button>
@@ -1232,6 +1242,11 @@
         <button type="button" id="site-logs-refresh" class="button secondary btn-sm">Tải lại</button>
         <span id="site-logs-source" class="muted"></span>
       </div>
+      <div class="log-toolbar">
+        <input id="site-logs-filter" type="search" placeholder="Lọc dòng log theo từ khoá (vd: error, 502)…" autocomplete="off" spellcheck="false">
+        <label class="check"><input id="site-logs-wrap" type="checkbox" checked>Wrap dòng</label>
+        <button type="button" id="site-logs-copy" class="button secondary btn-sm">Copy</button>
+      </div>
       <p id="site-logs-notice" class="notice" role="status" hidden></p>
       <pre id="site-logs-output" class="log-output"></pre>
     </div>
@@ -1395,7 +1410,39 @@
     </form>
   </dialog>
   <template id="site-row">
-    <li class="site-row"><div class="site-identity"><strong class="row-name"></strong><span class="row-host"></span></div><span class="row-runtime"></span><span class="row-state state"></span><button type="button" class="button secondary row-manage">Quản lý</button></li>
+    <li class="site-row">
+      <div class="site-main-cell">
+        <span class="site-avatar" aria-hidden="true"></span>
+        <div class="site-identity">
+          <div class="site-title-line"><strong class="row-name"></strong><span class="site-meta-pills"></span></div>
+          <span class="row-host"></span>
+        </div>
+      </div>
+      <span class="row-runtime"></span>
+      <span class="row-state state"></span>
+      <div class="row-actions">
+        <button type="button" class="button secondary btn-xs row-deploy" title="Triển khai lại website">Deploy</button>
+        <button type="button" class="button secondary btn-xs row-logs" title="Xem nhật ký">Logs</button>
+        <button type="button" class="button secondary btn-xs row-files" title="Quản lý tệp">Tệp</button>
+        <button type="button" class="button secondary btn-xs row-manage">Quản lý</button>
+      </div>
+    </li>
   </template>
+
+  <dialog id="cmd-palette-dialog" class="cmd-dialog" aria-label="Tìm nhanh lệnh và tài nguyên">
+    <div class="cmd-head">
+      <svg class="nav-icon muted" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="cmd-palette-input" class="cmd-input" type="search" placeholder="Tìm website, trang, hành động nhanh…" autocomplete="off" spellcheck="false">
+      <button type="button" class="close" data-close aria-label="Đóng">×</button>
+    </div>
+    <div id="cmd-palette-list" class="cmd-list"></div>
+    <div class="cmd-foot">
+      <span><kbd class="cmd-kbd">↑↓</kbd> Di chuyển</span>
+      <span><kbd class="cmd-kbd">↵</kbd> Chọn</span>
+      <span><kbd class="cmd-kbd">Esc</kbd> Đóng</span>
+    </div>
+  </dialog>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 </body>
 </html>
