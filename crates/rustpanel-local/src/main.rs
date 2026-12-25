@@ -6,6 +6,7 @@ mod cookies;
 mod credentials;
 mod cron;
 mod databases;
+mod deployments;
 mod docker;
 mod files;
 #[path = "http-error.rs"]
@@ -14,6 +15,7 @@ mod import_source;
 mod listener;
 mod mcp;
 mod migrations;
+mod observability;
 mod origin;
 mod root_rpc;
 mod runtimes;
@@ -23,6 +25,7 @@ mod settings;
 mod sites;
 mod system;
 mod tunnel;
+mod uptime;
 
 #[cfg(test)]
 #[path = "server-tests.rs"]

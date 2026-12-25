@@ -187,12 +187,25 @@ impl Entry {
             | mpn_protocol::RuntimeConfig::Rust { memory_mb, .. } => (Some(*memory_mb), None, None),
             mpn_protocol::RuntimeConfig::Php { .. } => (None, None, None),
         };
-        let git_branch = self
+        let git_repo_url = self
             .config
             .codebase
             .git_repo_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let git_branch = git_repo_url
             .as_ref()
             .map(|_| self.config.codebase.git_branch.clone());
+        let (node_package_manager, node_build_script) = match &self.config.runtime {
+            mpn_protocol::RuntimeConfig::Node {
+                package_manager,
+                build_script,
+                ..
+            } => (Some(package_manager.clone()), build_script.clone()),
+            _ => (None, None),
+        };
         SiteSummary {
             name: self.config.name.clone(),
             hostname: self.config.hostnames[0].clone(),
@@ -209,7 +222,10 @@ impl Entry {
             ssl_mode: self.config.ssl_mode.clone(),
             nginx_options: self.config.nginx_options.clone(),
             memory_mb,
+            git_repo_url,
             git_branch,
+            node_package_manager,
+            node_build_script,
             spa_fallback,
             pass_websocket,
             status: op.progress.status(),
@@ -234,7 +250,13 @@ pub struct SiteSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_mb: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_repo_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_package_manager: Option<mpn_protocol::NodePackageManager>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_build_script: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spa_fallback: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

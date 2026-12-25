@@ -14,9 +14,16 @@ Cài 1 lệnh trên Debian/Ubuntu là dùng ngay độc lập, không phụ thu�
   - **Quản lý Website trọn vẹn (kiểu aaPanel)**: tạo site **Upload/ZIP không cần Git** hoặc từ Git, tích **tạo sẵn Database kèm website**, **SSL tuỳ chỉnh (Cloudflare Origin / Wildcard)** + xem **ngày hết hạn SSL**, **URL Rewrite presets** (WordPress, Laravel, SPA, PHP Clean), điều hướng `www` 301, giới hạn upload Nginx và **Reverse Proxy phụ theo đường dẫn** (`/api/` → cổng nội bộ).
   - **Quản lý Tệp & Database khép kín**: Upload / Giải nén / **Nén `.zip`** / **Sao chép** / Đổi tên / **Tìm kiếm tệp**, chỉnh `.env` 1-click; quản lý **MariaDB / PostgreSQL / MongoDB** có **Xuất & Nhập `.sql` / `.sql.gz`** + mở **Adminer Web SQL** 1-click.
   - **Docker 4 tab (kiểu 1Panel) & Hệ thống**: theo dõi **CPU/RAM từng Container**, sửa/gỡ **Compose Stacks**, Pull/Prune **Images**, quản lý **Volumes/Networks**; xem **Network/Disk I/O**, **Top Processes** (dừng tiến trình an toàn), bật **Swap RAM 1-click**, đổi **Múi giờ Việt Nam** và quản lý **SSH Keys / Port**.
+- **Git Push-to-Deploy & PaaS không gián đoạn (mới ở v1.6.0)**:
+  - **Webhook Push-to-Deploy & Auto-Poll**: hỗ trợ **GitHub, GitLab, Gitea/Forgejo & Generic Bearer/HMAC**, tự xếp hàng khi push liên tiếp (coalescing queue), **Git Auto-Poll** (1–30 phút) cho VPS/homelab sau NAT, lịch sử triển khai chi tiết kèm nút **Xem log** và **Hỏi AI sửa lỗi**.
+  - **Private Git Repo bằng SSH Deploy Key (Ed25519 riêng từng site)**: tạo & xoay khoá ngay trên UI, chỉ trả về public key và fingerprint.
+  - **Node.js build pipeline**: hỗ trợ chọn trình quản lý gói (`npm`, `pnpm`, `yarn`, `bun`) và script build (Next.js, Vite, NestJS).
+- **Giám sát Uptime, Web Analytics & Error Tracking siêu nhẹ**:
+  - **Uptime Monitor 24/7**: tự kiểm tra loopback mỗi 60 giây, tính % Uptime, độ trễ TB, 30 thanh lịch sử và cảnh báo Telegram/Webhook khi DOWN/phục hồi.
+  - **Analytics riêng tư & Error Tracking kiểu Sentry**: nhúng 1 thẻ `<script>` (~2 KB) từ `/panel/ingest/sdk.js` — đếm khách duy nhất bằng hash xoay theo giờ trong RAM (không lưu IP gốc), nhận payload kiểu Sentry, tự ẩn bí mật và gộp lỗi theo fingerprint.
 - **Đưa máy tính / Mini PC ở nhà ra Internet dễ dàng**: Tích hợp sẵn **Cloudflare Tunnel** (Quick Tunnel không cần tài khoản hoặc Named Tunnel gắn tên miền riêng) — chạy web tại nhà sau NAT/CGNAT mà **không cần IP tĩnh, không cần mở port router**.
 - **AI Watchdog 24/7 canh máy hộ bạn — 0 đồng token lúc rảnh**: Lớp canh gác bằng Rust tự theo dõi tải hệ thống, log tấn công, lộ tệp `.env` / API key trong thư mục public và tình trạng website. Khi máy bình yên tốn **0 token AI**; khi có sự cố mới đánh thức AI (Claude, GPT, Gemini hoặc Ollama miễn phí), tự chặn IP tấn công, tự khởi động lại site bị treo và báo ngay qua **Telegram / Webhook**.
-- **Kết nối thẳng với Claude Code, Cursor, Codex qua MCP (38 công cụ)**: Cho AI hỗ trợ triển khai, đọc log sửa lỗi, cấu hình bảo mật mà **không cần giao quyền SSH shell tự do**, mọi thao tác ghi đều được lưu vào **AI Audit Log** và có trần giới hạn token theo tháng.
+- **Kết nối thẳng với Claude Code, Cursor, Codex qua MCP (45 công cụ) & Agent Skill chính chủ**: Cho AI triển khai không gián đoạn (`deploy_site`), xem lịch sử deploy/lỗi/analytics/uptime, đọc log sửa lỗi và tạo SSH Deploy Key mà **không cần giao quyền SSH shell tự do**; đi kèm skill tại [skills/rustpanel/SKILL.md](skills/rustpanel/SKILL.md). Mọi thao tác ghi đều được lưu vào **AI Audit Log** và có trần giới hạn token theo tháng.
 - **Sao lưu mã hoá lên Google Drive, OneDrive & S3/R2 ngay trên Web**: Tích hợp sẵn `rustic` + `rclone` cài 1-click, thêm kho **Google Drive**, **Microsoft OneDrive**, **Cloudflare R2 / S3** trực tiếp trên giao diện Panel, đặt lịch hằng ngày, cảnh báo ngay trên Tổng quan nếu có site chưa sao lưu và khôi phục trọn website sang VPS mới.
 
 ## Giao diện thực tế
@@ -41,12 +48,18 @@ Cài `rustic` & `rclone` 1-click, kết nối Google Drive, Microsoft OneDrive h
 
 ![Sao lưu mã hoá Google Drive, OneDrive và S3 trên RustPanel](docs/images/05-backup-cloud.png)
 
-## Cài đặt nhanh trong 2 phút
+## Cài đặt nhanh trong 1 dòng lệnh (Quick Mode `sslip.io` HTTPS)
 
-Yêu cầu: VPS hoặc máy tính chạy **Debian / Ubuntu** (`x86_64` hoặc `aarch64`), có `git` và quyền `sudo`.
+Yêu cầu: VPS hoặc máy tính chạy **Debian / Ubuntu** (`x86_64` hoặc `aarch64`) và quyền `sudo`.
 
 ```sh
-git clone --depth 1 --branch v1.5.1 https://github.com/nguyenduchoai/rustpanel.git
+curl -fsSL https://raw.githubusercontent.com/nguyenduchoai/rustpanel/main/scripts/install.sh | sudo bash
+```
+
+Chế độ mặc định tự dò IPv4 công khai và cấu hình HTTPS qua `https://console.<ip-gach-ngang>.sslip.io/panel` (kèm Let's Encrypt nếu DNS/cổng 80 sẵn sàng). Hoặc cài theo IP thủ công từ repo:
+
+```sh
+git clone --depth 1 --branch v1.6.0 https://github.com/nguyenduchoai/rustpanel.git
 cd rustpanel
 sudo ./scripts/install-local.sh --ip <IP-MAY-CHU> --user admin
 ```
@@ -75,8 +88,8 @@ claude mcp add rustpanel -- ssh root@<IP-MAY-CHU> rustpanel-mcp
 Tải phiên bản mới nhất rồi chạy lại trình cài với cùng IP — toàn bộ tài khoản, website và dữ liệu hiện có đều được giữ nguyên:
 
 ```sh
-git clone --depth 1 --branch v1.5.1 https://github.com/nguyenduchoai/rustpanel.git rustpanel-v1.5.1
-cd rustpanel-v1.5.1
+git clone --depth 1 --branch v1.6.0 https://github.com/nguyenduchoai/rustpanel.git rustpanel-v1.6.0
+cd rustpanel-v1.6.0
 sudo ./scripts/install-local.sh --ip <IP-MAY-CHU>
 ```
 

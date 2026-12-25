@@ -23,6 +23,8 @@
   <script src="/panel/assets/tunnel.js" defer></script>
   <script src="/panel/assets/apps.js" defer></script>
   <script src="/panel/assets/system.js" defer></script>
+  <script src="/panel/assets/deployments.js" defer></script>
+  <script src="/panel/assets/observability.js" defer></script>
 </head>
 <body>
   <noscript>Hãy bật JavaScript để đăng nhập và quản trị VPS bằng RustPanel.</noscript>
@@ -65,13 +67,15 @@
     <aside id="app-sidebar" class="sidebar" aria-label="Điều hướng chính">
       <div class="sidebar-head">
         <a href="#overview" class="wordmark" id="sidebar-brand" title="Tổng quan máy chủ"><span class="brand-mark" aria-hidden="true"></span><span class="brand-text">RustPanel</span></a>
-        <span class="version-pill">v1.5.1</span>
+        <span class="version-pill">v1.6.0</span>
       </div>
       <nav id="sidebar-nav" class="sidebar-nav" aria-label="Điều hướng bảng quản trị">
         <div class="nav-group">
           <span class="nav-label">Hệ thống</span>
           <a href="#overview" data-nav="overview" title="Tổng quan máy chủ"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span class="nav-text">Tổng quan</span></a>
           <a href="#websites" data-nav="websites" title="Website"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 0 0 18M12 3a14.5 14.5 0 0 1 0 18"/></svg><span class="nav-text">Website</span></a>
+          <a href="#deployments" data-nav="deployments" title="Triển khai Git &amp; Uptime"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M8.5 6H13a3 3 0 0 1 3 3v3"/></svg><span class="nav-text">Triển khai Git</span></a>
+          <a href="#observability" data-nav="observability" title="Phân tích Web &amp; Theo dõi Lỗi"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span class="nav-text">Phân tích &amp; Lỗi</span></a>
           <a href="#apps" data-nav="apps" title="App Store 1-click"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><path d="M17 13v8M13 17h8"/></svg><span class="nav-text">App Store</span></a>
           <a href="#files" data-nav="files" title="Quản lý Tệp"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span class="nav-text">Quản lý Tệp</span></a>
           <a href="#backups" data-nav="backups" title="Sao lưu &amp; Kho Cloud"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg><span class="nav-text">Sao lưu &amp; Cloud</span></a>
@@ -209,6 +213,118 @@
             <pre id="apps-creds-text" class="log-output"></pre>
           </div>
           <div id="apps-grid" class="runtimes-grid"></div>
+        </div>
+      </section>
+
+      <section id="observability" class="view-page module-section" aria-labelledby="observability-title" hidden>
+        <div class="section-heading">
+          <div><h2 id="observability-title">Phân tích Web &amp; Theo dõi Lỗi</h2><p class="muted">Web Analytics riêng tư (không lưu IP gốc) &amp; Error Tracking kiểu Sentry siêu nhẹ — chỉ cần gắn 1 thẻ <code>&lt;script&gt;</code>.</p></div>
+          <div class="heading-actions">
+            <label class="inline-field">Website<select id="obs-site-select"></select></label>
+            <button type="button" class="button secondary" id="obs-refresh-btn">Làm mới</button>
+          </div>
+        </div>
+        <div class="panel-card">
+          <p id="obs-notice" class="notice" role="status" hidden></p>
+          <div id="obs-config-box" class="deploy-card" hidden>
+            <div class="deploy-controls">
+              <label class="check"><input id="obs-enabled" type="checkbox">Bật thu thập Analytics &amp; Lỗi</label>
+              <label class="check"><input id="obs-alert-errors" type="checkbox">Cảnh báo Telegram/Webhook khi có lỗi mới</label>
+              <button type="button" class="button primary btn-sm" id="obs-save-btn">Lưu cấu hình</button>
+              <button type="button" class="button secondary btn-sm" id="obs-rotate-btn">Tạo lại Key</button>
+            </div>
+            <div id="obs-snippets"></div>
+          </div>
+
+          <div class="obs-kpi-grid">
+            <div class="metric"><h3>Lượt xem (24h)</h3><strong id="obs-kpi-pv">—</strong><p id="obs-kpi-total" class="muted">Tổng: 0</p></div>
+            <div class="metric"><h3>Khách duy nhất (24h)</h3><strong id="obs-kpi-vis">—</strong><p class="muted">Hash muối theo giờ</p></div>
+            <div class="metric"><h3>Tải trang TB</h3><strong id="obs-kpi-load">—</strong><p class="muted">Navigation Timing</p></div>
+            <div class="metric"><h3>Lỗi (24h)</h3><strong id="obs-kpi-err">—</strong><p id="obs-kpi-open" class="muted">Đang mở: 0</p></div>
+          </div>
+
+          <div class="charts-card">
+            <div class="charts-head"><h3>Lưu lượng &amp; Lỗi 24 giờ qua</h3><span class="muted hint">Xanh lá: lượt xem · Đỏ: lỗi</span></div>
+            <svg id="obs-chart-svg" class="obs-chart-svg" viewBox="0 0 600 140" role="img" aria-label="Biểu đồ lượt xem và lỗi 24 giờ"></svg>
+          </div>
+
+          <div class="obs-grid">
+            <div class="panel-card">
+              <h3>Trang phổ biến</h3>
+              <div class="table-wrap"><table class="data-table"><thead><tr><th>Đường dẫn</th><th>Lượt xem</th></tr></thead><tbody id="obs-paths-body"></tbody></table></div>
+            </div>
+            <div class="panel-card">
+              <h3>Nguồn truy cập</h3>
+              <div class="table-wrap"><table class="data-table"><thead><tr><th>Referrer</th><th>Lượt xem</th></tr></thead><tbody id="obs-refs-body"></tbody></table></div>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="toolbar-row">
+              <h3>Theo dõi Lỗi (Error Tracking)</h3>
+              <label class="inline-field">Trạng thái<select id="obs-error-filter">
+                <option value="open">Đang mở</option>
+                <option value="all">Tất cả</option>
+                <option value="resolved">Đã sửa</option>
+                <option value="ignored">Bỏ qua</option>
+              </select></label>
+            </div>
+            <div id="obs-errors-list" class="form-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="deployments" class="view-page module-section" aria-labelledby="deployments-title" hidden>
+        <div class="section-heading">
+          <div><h2 id="deployments-title">Triển khai Git &amp; Giám sát Uptime</h2><p class="muted">Push code là tự động deploy không gián đoạn qua Webhook (GitHub, GitLab, Gitea) hoặc Git Auto-Poll, kèm theo dõi trạng thái HTTP 24/7.</p></div>
+          <div class="heading-actions"><button type="button" class="button secondary" id="deploy-refresh-btn">Làm mới</button></div>
+        </div>
+        <div class="panel-card">
+          <div id="deploy-stats-strip" class="badge-grid"></div>
+          <p id="deployments-notice" class="notice" role="status" hidden></p>
+          <div class="tab-bar" role="tablist" aria-label="Chế độ triển khai và giám sát">
+            <button type="button" class="button primary btn-sm" role="tab" id="deploy-tab-git" data-deploy-tab="git" aria-selected="true">Git Auto-Deploy</button>
+            <button type="button" class="button secondary btn-sm" role="tab" id="deploy-tab-history" data-deploy-tab="history" aria-selected="false">Lịch sử triển khai</button>
+            <button type="button" class="button secondary btn-sm" role="tab" id="deploy-tab-uptime" data-deploy-tab="uptime" aria-selected="false">Giám sát Uptime</button>
+          </div>
+
+          <div id="deploy-panel-git" role="tabpanel" aria-labelledby="deploy-tab-git">
+            <div id="deploy-sites-list" class="deploy-grid"></div>
+            <details class="panel-card deploy-guide">
+              <summary><strong>Hướng dẫn cấu hình Webhook cho GitHub / GitLab / Gitea</strong></summary>
+              <div class="deploy-guide-body">
+                <p><strong>GitHub:</strong> Vào repo → <em>Settings → Webhooks → Add webhook</em> → dán <strong>Payload URL</strong>, chọn <code>Content type: application/json</code>, dán <strong>Secret</strong> và chọn sự kiện <em>Just the push event</em>.</p>
+                <p><strong>GitLab:</strong> Vào repo → <em>Settings → Webhooks</em> → dán <strong>URL</strong>, dán <strong>Secret token</strong> và tích <em>Push events</em>.</p>
+                <p><strong>Gitea / Forgejo:</strong> Vào repo → <em>Settings → Webhooks → Add Webhook (Gitea)</em> → dán <strong>Target URL</strong>, <code>application/json</code>, dán <strong>Secret</strong> và chọn <em>Push Events</em>.</p>
+                <p><strong>CI / Generic:</strong> Gửi <code>POST</code> kèm header <code>Authorization: Bearer &lt;SECRET&gt;</code> hoặc <code>X-RustPanel-Signature: sha256=&lt;hmac&gt;</code>.</p>
+              </div>
+            </details>
+          </div>
+
+          <div id="deploy-panel-history" role="tabpanel" aria-labelledby="deploy-tab-history" hidden>
+            <div class="toolbar-row">
+              <label class="inline-field">Lọc website<select id="deploy-history-filter"><option value="">Tất cả website</option></select></label>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Website</th><th>Trạng thái</th><th>Nhánh &amp; Commit</th><th>Nguồn</th><th>Thời gian</th><th>Thời điểm</th><th>Thao tác</th></tr></thead>
+                <tbody id="deploy-history-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="deploy-panel-uptime" role="tabpanel" aria-labelledby="deploy-tab-uptime" hidden>
+            <div class="toolbar-row">
+              <button type="button" class="button primary btn-sm" id="uptime-check-now-btn">Kiểm tra ngay</button>
+              <span id="uptime-updated-at" class="muted">Chưa kiểm tra</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Website</th><th>Trạng thái</th><th>Uptime %</th><th>Độ trễ TB</th><th>HTTP</th><th>Lịch sử gần nhất</th></tr></thead>
+                <tbody id="uptime-sites-body"></tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -418,7 +534,7 @@
             <div class="toolbar-row">
               <div>
                 <h3>Cập nhật RustPanel ngay trên Web (1-Click · xác thực SHA-256)</h3>
-                <p id="sys-update-status" class="hint">Đang chạy phiên bản <strong>v1.5.1</strong>. Bấm kiểm tra để xem bản phát hành mới nhất trên GitHub.</p>
+                <p id="sys-update-status" class="hint">Đang chạy phiên bản <strong>v1.6.0</strong>. Bấm kiểm tra để xem bản phát hành mới nhất trên GitHub.</p>
               </div>
               <div class="heading-actions">
                 <button type="button" id="sys-update-check-btn" class="button secondary btn-sm">Kiểm tra bản mới</button>
@@ -1024,7 +1140,8 @@
       </div>
       <fieldset id="git-fields" class="field-group">
         <legend>Mã nguồn</legend>
-        <label>Kho Git công khai (HTTPS)<input id="site-repo" required type="url" maxlength="512" placeholder="https://github.com/to-chuc/website.git" autocapitalize="none" spellcheck="false"></label>
+        <label>Kho Git (HTTPS công khai hoặc SSH Private Repo)<input id="site-repo" required type="text" maxlength="512" placeholder="https://github.com/org/repo.git hoặc git@github.com:org/repo.git" autocapitalize="none" spellcheck="false"></label>
+        <p class="hint">Với repo private (<code>git@github.com:...</code>), sau khi tạo site hãy vào mục <strong>Triển khai Git → SSH Deploy Key</strong> để lấy public key gắn vào GitHub/GitLab.</p>
         <label>Nhánh Git<input id="site-branch" required value="main" maxlength="128" autocapitalize="none" spellcheck="false"></label>
         <p id="source-hint" class="hint"></p>
       </fieldset>
@@ -1033,6 +1150,10 @@
         <legend>Môi trường chạy</legend>
         <label>Phiên bản<select id="runtime-version"></select></label>
         <label id="entry-field"><span id="entry-label"></span><input id="runtime-entry" required maxlength="128" autocapitalize="none" spellcheck="false"></label>
+        <div id="node-build-fields" hidden>
+          <label>Trình quản lý gói Node<select id="node-pm"><option value="npm">npm</option><option value="pnpm">pnpm</option><option value="yarn">yarn</option><option value="bun">bun</option></select></label>
+          <label>Script build trước khi chạy (tuỳ chọn)<input id="node-build-script" type="text" maxlength="64" placeholder="build (vd: Next.js, Vite, NestJS)" autocapitalize="none" spellcheck="false"></label>
+        </div>
         <label id="python-field">Trình chạy<select id="python-runner"><option value="uvicorn_asgi">Uvicorn (ASGI)</option><option value="gunicorn_wsgi">Gunicorn (WSGI)</option></select></label>
         <label id="memory-field">Giới hạn RAM (MiB)<input id="runtime-memory" type="number" value="256" min="0" max="4294967295" step="1" required inputmode="numeric"><span class="hint">Nhập 0 để chạy không giới hạn RAM theo dịch vụ.</span></label>
       </fieldset>
@@ -1068,6 +1189,7 @@
         <button type="button" class="button primary" data-action="redeploy">Triển khai lại</button><button type="button" class="button secondary" data-action="start">Khởi chạy</button><button type="button" class="button secondary" data-action="restart">Khởi động lại</button><button type="button" class="button secondary" data-action="enable-https" title="Cần trỏ DNS của mọi tên miền về VPS này">Bật HTTPS</button><button type="button" class="button danger" data-action="stop">Dừng</button>
       </div>
       <div class="heading-actions">
+        <button type="button" class="button secondary" id="manage-autodeploy-btn">Git Auto-Deploy</button>
         <button type="button" class="button secondary" id="manage-files-btn">Quản lý tệp</button>
         <button type="button" class="button secondary" id="manage-env-btn">Biến môi trường (.env)</button>
         <button type="button" class="button secondary" id="manage-ssl-btn">Chứng chỉ SSL tuỳ chỉnh</button>

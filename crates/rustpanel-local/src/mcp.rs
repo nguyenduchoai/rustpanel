@@ -28,8 +28,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 fn tool_definitions() -> Value {
-    json!([
-        // --- Read / Inspect (15 tools) ---
+    let mut read_tools = json!([
+        // --- Read / Inspect (20 tools) ---
         {
             "name": "server_overview",
             "description": "Read host CPU, RAM, disk, uptime, OS, helper connectivity, and site count.",
@@ -152,8 +152,87 @@ fn tool_definitions() -> Value {
             "description": "Read 24/7 AI Watchdog configuration, scan counts, auto-blocks, auto-heals, and recent findings.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
-
-        // --- Operate / Tier-1 & Tier-2 (20 tools) ---
+        {
+            "name": "list_deployments",
+            "description": "List recent Git/manual/MCP deployment records with commit SHA, branch, trigger source, duration, and status.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "Optional website name filter" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "get_deploy_config",
+            "description": "Inspect Git Push-to-Deploy webhook enablement, webhook path, Git Auto-Poll interval, last polled commit, and masked secret prefix (never leaks full secret).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "Optional website name filter" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "uptime_status",
+            "description": "Read HTTP uptime percentage, average latency, last HTTP status code, and recent check history for managed websites.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "list_site_errors",
+            "description": "List captured runtime/JS error issues for managed websites (secret-redacted, grouped by fingerprint).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "Optional website name filter" },
+                    "status": { "type": "string", "enum": ["open", "resolved", "ignored", "all"] },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "site_analytics",
+            "description": "Read privacy-first 24h web analytics (pageviews, unique visitors, average load time, top paths, top referrers) for managed websites.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "Optional website name filter" }
+                },
+                "additionalProperties": false
+            }
+        }
+    ]);
+    let write_tools = json!([
+        // --- Operate / Tier-1 & Tier-2 (23 tools) ---
+        {
+            "name": "site_deploy_key",
+            "description": "Inspect or generate a per-site Ed25519 SSH Deploy Key for pulling private Git repositories (never returns private key material).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "Website name" },
+                    "generate": { "type": "boolean", "description": "If true, create the Ed25519 key pair when missing" }
+                },
+                "required": ["site"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "deploy_site",
+            "description": "Trigger a zero-downtime redeploy for a managed website (staged Git rollout when the site uses a Git repository). Audited in AI audit log and deployment history.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "Website name" },
+                    "reason": { "type": "string", "description": "Optional short note recorded in deployment history" }
+                },
+                "required": ["site"],
+                "additionalProperties": false
+            }
+        },
         {
             "name": "control_site_service",
             "description": "Start, stop, or restart a managed website service.",
@@ -407,7 +486,11 @@ fn tool_definitions() -> Value {
             "description": "Stop and disable the managed Cloudflare Tunnel service.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }
-    ])
+    ]);
+    if let (Some(dst), Some(src)) = (read_tools.as_array_mut(), write_tools.as_array()) {
+        dst.extend(src.iter().cloned());
+    }
+    read_tools
 }
 
 async fn rpc_root(socket: &str, request: &RootRequest, timeout_secs: u64) -> Result<Value, String> {
@@ -675,8 +758,205 @@ async fn execute_tool(
             let status = load_watchdog_state(data_dir);
             Ok(json!({ "config": cfg.watchdog, "status": status }))
         }
+        "list_deployments" => {
+            let site_filter = args["site"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
+            let state = crate::deployments::load_deployments_readonly(data_dir);
+            let rows: Vec<_> = state
+                .history
+                .into_iter()
+                .filter(|r| site_filter.is_none_or(|f| r.site == f))
+                .take(limit)
+                .collect();
+            Ok(json!({ "deployments": rows, "count": rows.len() }))
+        }
+        "get_deploy_config" => {
+            let site_filter = args["site"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let sites = SiteManager::read_sites_readonly(data_dir).unwrap_or_default();
+            let state = crate::deployments::load_deployments_readonly(data_dir);
+            let entries: Vec<Value> = sites
+                .into_iter()
+                .filter(|(_, s, _)| site_filter.is_none_or(|f| s.name == f))
+                .map(|(_, s, cfg)| {
+                    let dcfg = state.configs.get(&s.name);
+                    let secret_prefix = dcfg
+                        .map(|c| c.webhook_secret.as_str())
+                        .filter(|sec| !sec.is_empty())
+                        .map(|sec| format!("{}…", &sec[..sec.len().min(6)]));
+                    json!({
+                        "site": s.name,
+                        "hostname": s.hostname,
+                        "git_repo_url": cfg.codebase.git_repo_url,
+                        "git_branch": cfg.codebase.git_branch,
+                        "webhook_enabled": dcfg.is_some_and(|c| c.webhook_enabled),
+                        "webhook_path": format!("/panel/hooks/deploy/{}", s.name),
+                        "webhook_secret_prefix": secret_prefix,
+                        "poll_interval_secs": dcfg.map(|c| c.poll_interval_secs).unwrap_or(0),
+                        "notify_on_deploy": dcfg.map(|c| c.notify_on_deploy).unwrap_or(true),
+                        "last_polled_commit": dcfg.and_then(|c| c.last_polled_commit.clone()),
+                        "last_polled_at": dcfg.and_then(|c| c.last_polled_at),
+                    })
+                })
+                .collect();
+            Ok(json!({ "configs": entries }))
+        }
+        "uptime_status" => match crate::uptime::load_uptime_readonly(data_dir) {
+            Some(snap) => serde_json::to_value(snap).map_err(|e| e.to_string()),
+            None => Ok(json!({ "updated_at": null, "sites": [] })),
+        },
+        "list_site_errors" => {
+            let site_filter = args["site"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let status_filter = args["status"].as_str().unwrap_or("open").trim();
+            let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
+            let store = crate::observability::load_observability_readonly(data_dir);
+            let issues: Vec<_> = store
+                .issues
+                .into_iter()
+                .filter(|i| site_filter.is_none_or(|f| i.site == f))
+                .filter(|i| match status_filter {
+                    "all" => true,
+                    "resolved" => i.status == crate::observability::ErrorStatus::Resolved,
+                    "ignored" => i.status == crate::observability::ErrorStatus::Ignored,
+                    _ => i.status == crate::observability::ErrorStatus::Open,
+                })
+                .take(limit)
+                .collect();
+            Ok(json!({ "issues": issues, "count": issues.len() }))
+        }
+        "site_analytics" => {
+            let site_filter = args["site"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let store = crate::observability::load_observability_readonly(data_dir);
+            let cutoff = chrono::Utc::now().timestamp() - (23 * 3600);
+            let sites: Vec<Value> = store
+                .analytics
+                .into_iter()
+                .filter(|(name, _)| site_filter.is_none_or(|f| name == f))
+                .map(|(name, a)| {
+                    let (mut pv_24h, mut vis_24h, mut err_24h) = (0u64, 0u64, 0u64);
+                    for b in &a.hourly {
+                        if b.hour_epoch >= cutoff {
+                            pv_24h += b.pageviews;
+                            vis_24h += b.visitors;
+                            err_24h += b.errors;
+                        }
+                    }
+                    let avg_load_ms = if a.load_samples == 0 {
+                        0
+                    } else {
+                        a.total_load_ms / a.load_samples
+                    };
+                    json!({
+                        "site": name,
+                        "total_pageviews": a.total_pageviews,
+                        "pageviews_24h": pv_24h,
+                        "visitors_24h": vis_24h,
+                        "errors_24h": err_24h,
+                        "avg_load_ms": avg_load_ms,
+                        "top_paths": a.top_paths,
+                        "top_referrers": a.top_referrers,
+                    })
+                })
+                .collect();
+            Ok(json!({ "sites": sites }))
+        }
 
         // --- Write / Operate tools (audited) ---
+        "site_deploy_key" => {
+            let site_name = args["site"]
+                .as_str()
+                .ok_or_else(|| "Thiếu tham số site.".to_string())?
+                .trim();
+            if !is_valid_site_name(site_name) {
+                return Err("Tên site không hợp lệ.".into());
+            }
+            let generate = args["generate"].as_bool().unwrap_or(false);
+            let (owner_id, site) = find_site_readonly(data_dir, site_name)?;
+            let res = rpc_root(
+                socket,
+                &RootRequest::SiteDeployKey {
+                    site,
+                    owner_id: Some(owner_id),
+                    generate,
+                    rotate: false,
+                },
+                15,
+            )
+            .await;
+            if generate {
+                audit_mcp(data_dir, "tier1", name, site_name, &res);
+            }
+            res
+        }
+        "deploy_site" => {
+            let site_name = args["site"]
+                .as_str()
+                .ok_or_else(|| "Thiếu tham số site.".to_string())?
+                .trim();
+            if !is_valid_site_name(site_name) {
+                return Err("Tên site không hợp lệ.".into());
+            }
+            let reason = args["reason"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(200).collect::<String>());
+            let (owner_id, site) = find_site_readonly(data_dir, site_name)?;
+            let op_id = Uuid::new_v4();
+            let inner = Box::new(RootRequest::LocalSiteCommand {
+                owner_id,
+                create: false,
+                command: Box::new(RootRequest::DeploySite {
+                    site: site.clone(),
+                    dotenv_content: None,
+                    dotenv_expected_sha256: None,
+                }),
+            });
+            let req = if site.uses_git_source() {
+                RootRequest::StagedGitOperation {
+                    operation_id: op_id,
+                    command: inner,
+                }
+            } else {
+                RootRequest::SiteOperation {
+                    operation_id: op_id,
+                    command: inner,
+                }
+            };
+            let started_at = chrono::Utc::now();
+            let res = rpc_root(socket, &req, 180).await;
+            let finished_at = chrono::Utc::now();
+            let duration_ms = (finished_at - started_at).num_milliseconds().max(0) as u64;
+            let (status, summary) = match &res {
+                Ok(_) => (
+                    crate::deployments::DeployStatus::Success,
+                    "Triển khai qua MCP hoàn tất.".to_string(),
+                ),
+                Err(e) => (
+                    crate::deployments::DeployStatus::Failed,
+                    redact_sensitive(e),
+                ),
+            };
+            crate::deployments::append_mcp_deployment(
+                data_dir,
+                crate::deployments::DeploymentRecord {
+                    id: Uuid::new_v4(),
+                    site: site_name.to_string(),
+                    operation_id: Some(op_id),
+                    trigger: crate::deployments::DeployTrigger::Mcp,
+                    branch: site.codebase.git_branch.clone(),
+                    commit_sha: None,
+                    commit_message: reason,
+                    commit_author: Some("mcp".into()),
+                    status,
+                    summary,
+                    started_at,
+                    finished_at: Some(finished_at),
+                    duration_ms: Some(duration_ms),
+                },
+            );
+            audit_mcp(data_dir, "tier1", name, site_name, &res);
+            res
+        }
         "control_site_service" => {
             let site_name = args["site"]
                 .as_str()
@@ -1257,7 +1537,60 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 38);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 45);
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        for expected in [
+            "list_deployments",
+            "get_deploy_config",
+            "uptime_status",
+            "deploy_site",
+            "list_site_errors",
+            "site_analytics",
+            "site_deploy_key",
+        ] {
+            assert!(names.contains(&expected), "missing MCP tool: {expected}");
+        }
+
+        let errs = handle_rpc_line(
+            dir.path(),
+            &sock_str,
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_site_errors","arguments":{}}}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(errs["result"]["isError"], false);
+
+        let an = handle_rpc_line(
+            dir.path(),
+            &sock_str,
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"site_analytics","arguments":{}}}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(an["result"]["isError"], false);
+
+        let deps = handle_rpc_line(
+            dir.path(),
+            &sock_str,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_deployments","arguments":{}}}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(deps["result"]["isError"], false);
+
+        let up = handle_rpc_line(
+            dir.path(),
+            &sock_str,
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"uptime_status","arguments":{}}}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(up["result"]["isError"], false);
 
         let notif = handle_rpc_line(
             dir.path(),

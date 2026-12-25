@@ -2,35 +2,37 @@
 # Install the standalone IP dashboard, or upgrade an existing local installation.
 set -euo pipefail
 umask 077
-release=v1.5.1
+release=v1.6.0
 base=$(cd -- "$(dirname -- "$0")" && pwd -P)
-ip= user=admin cert= key= bin_dir= password_stdin=0 generate_password=0 with_backups=0
+ip= domain= user=admin cert= key= bin_dir= password_stdin=0 generate_password=0 with_backups=0 use_letsencrypt=0
 usage() {
-  echo 'Usage: sudo scripts/install-local.sh --ip IP [--user admin] [--cert fullchain.pem --key privkey.pem] [--bin-dir DIRECTORY] [--password-stdin] [--generate-password] [--with-backups]'
+  echo 'Usage: sudo scripts/install-local.sh (--ip IP | --domain DOMAIN) [--user admin] [--cert fullchain.pem --key privkey.pem] [--letsencrypt] [--bin-dir DIRECTORY] [--password-stdin] [--generate-password] [--with-backups]'
 }
 while (($#)); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
-    --ip|--user|--cert|--key|--bin-dir)
+    --ip|--domain|--user|--cert|--key|--bin-dir)
       (($# >= 2)) || { usage >&2; exit 2; }
-      case "$1" in --ip) ip=$2 ;; --user) user=$2 ;; --cert) cert=$2 ;; --key) key=$2 ;; --bin-dir) bin_dir=$2 ;; esac
+      case "$1" in --ip) ip=$2 ;; --domain) domain=$2 ;; --user) user=$2 ;; --cert) cert=$2 ;; --key) key=$2 ;; --bin-dir) bin_dir=$2 ;; esac
       shift 2 ;;
     --password-stdin) password_stdin=1; shift ;;
     --generate-password) generate_password=1; shift ;;
     --with-backups) with_backups=1; shift ;;
+    --letsencrypt) use_letsencrypt=1; shift ;;
     *) usage >&2; exit 2 ;;
   esac
 done
 fail() { echo "$*" >&2; exit 1; }
-[[ $EUID == 0 && -n $ip ]] || { usage >&2; exit 2; }
+target=${domain:-$ip}
+[[ $EUID == 0 && -n $target ]] || { usage >&2; exit 2; }
 [[ -f /etc/debian_version && -d /run/systemd/system ]] || fail 'Panel cục bộ cần Debian/Ubuntu với systemd.'
 [[ ($cert == '' && $key == '') || (-f $cert && -f $key) ]] || fail 'Cần cung cấp cả --cert và --key.'
 [[ $user =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || fail 'Tên tài khoản không hợp lệ.'
 exec 9>/run/lock/rustpanel-local-install.lock
 flock -n 9 || fail 'Một lần cài RustPanel khác đang chạy.'
 command -v python3 >/dev/null || { apt-get update -qq && apt-get install -y python3; }
-origin=$(python3 "$base/local/configure-https.py" origin "$ip")
-python3 "$base/local/configure-https.py" check "$ip"
+origin=$(python3 "$base/local/configure-https.py" origin "$target")
+python3 "$base/local/configure-https.py" check "$target"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 case "$(uname -m)" in x86_64|aarch64) arch=$(uname -m) ;; *) fail 'Kiến trúc CPU cần x86_64 hoặc aarch64.' ;; esac
@@ -134,12 +136,14 @@ hash=$(sha256sum "$tmp/mpn-agent")
   sh "$base/install-agent.sh" )
 install -d -o mpn-agent -g mpn -m 0700 /var/lib/rustpanel-local
 install -m 0644 "$base/local/rustpanel-local.service" /etc/systemd/system/rustpanel-local.service
-python3 "$base/local/configure-https.py" configure "$ip" "$cert" "$key"
+https_args=(configure "$target" "$cert" "$key")
+if ((use_letsencrypt)); then https_args+=(--letsencrypt); fi
+python3 "$base/local/configure-https.py" "${https_args[@]}"
 systemctl daemon-reload
 systemctl enable rustpanel-local >/dev/null
 systemctl restart rustpanel-local
 host=${origin#https://}
-case "$ip" in *:*) probe_host='[::1]' ;; *) probe_host=127.0.0.1 ;; esac
+case "$target" in *:*) probe_host='[::1]' ;; *) probe_host=127.0.0.1 ;; esac
 cert_file=$(python3 -c 'import json; print("/etc/rustpanel/tls/" + json.load(open("/etc/rustpanel/tls.json"))["id"] + "/fullchain.pem")')
 for attempt in {1..20}; do
   if systemctl is-active --quiet mpn-root && systemctl is-active --quiet rustpanel-local && [[ -S /run/mpn/root.sock ]] && \
@@ -170,7 +174,7 @@ for attempt in {1..20}; do
       echo "  TLS SHA-256   : $tls_fp"
     fi
     echo "  Đổi mật khẩu  : sudo rustpanel-password $actual_user"
-    echo "  MCP (SSH)     : ssh root@$ip rustpanel-mcp"
+    echo "  MCP (SSH)     : ssh root@${ip:-$target} rustpanel-mcp"
     echo "================================================================"
     echo "RustPanel local: $origin/panel"
     exit 0

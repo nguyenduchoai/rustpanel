@@ -1256,6 +1256,7 @@ async fn dispatch_action_inner(
                 pass_websocket: *pass_websocket,
                 git_branch: git_branch.clone(),
                 nginx_options: None,
+                ..Default::default()
             };
             let summary = sites
                 .update(site, patch, None)

@@ -172,6 +172,15 @@ pub enum RootRequest {
         site_name: String,
         ssl_mode: crate::SslMode,
     },
+    SiteDeployKey {
+        site: SiteConfig,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+        #[serde(default)]
+        generate: bool,
+        #[serde(default)]
+        rotate: bool,
+    },
     SiteLogs {
         site: SiteConfig,
         log_kind: SiteLogKind,

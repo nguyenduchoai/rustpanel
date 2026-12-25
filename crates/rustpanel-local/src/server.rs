@@ -1,9 +1,12 @@
 use crate::{
     auth::{self, Auth},
+    deployments::{DeployService, DeployTrigger},
     http_error::ApiError,
+    observability::ObservabilityService,
     origin::{protect_origin, single_header, ManagementOrigin},
     root_rpc,
     sites::{SiteManager, SiteSummary, SiteUpdatePatch},
+    uptime::UptimeMonitor,
 };
 use axum::{
     extract::{
@@ -62,6 +65,7 @@ impl TelemetryPoint {
 
 struct Operations {
     sites: Arc<SiteManager>,
+    deploy_service: Arc<DeployService>,
     root_socket: String,
     telemetry: Mutex<Option<(Instant, NodeTelemetry)>>,
     history: Mutex<VecDeque<TelemetryPoint>>,
@@ -378,6 +382,7 @@ async fn install_site_custom_ssl(
             pass_websocket: None,
             git_branch: None,
             nginx_options: None,
+            ..Default::default()
         };
         summary = Some(
             ops.sites
@@ -400,11 +405,15 @@ async fn site_action(
 ) -> Result<Json<SiteSummary>, ApiError> {
     let Path((name, action)) =
         path.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Đường dẫn không hợp lệ."))?;
-    Ok(Json(
-        ops.sites
-            .action(&name, &action, idempotency_key(&headers)?)
-            .await?,
-    ))
+    let summary = ops
+        .sites
+        .action(&name, &action, idempotency_key(&headers)?)
+        .await?;
+    if action == "redeploy" {
+        ops.deploy_service
+            .record_external_redeploy(&name, &summary, DeployTrigger::Manual);
+    }
+    Ok(Json(summary))
 }
 
 pub fn router(
@@ -413,8 +422,15 @@ pub fn router(
     sites: Arc<SiteManager>,
     root_socket: String,
 ) -> Router {
+    origin.load_extra_origins(sites.state_dir());
+    let deploy_service = DeployService::new(sites.clone(), origin.clone(), root_socket.clone());
+    deploy_service.spawn_background();
+    let observability = ObservabilityService::new(sites.clone(), origin.clone());
+    let uptime_monitor = UptimeMonitor::new(sites.clone());
+    uptime_monitor.spawn_background();
     let operations = Arc::new(Operations {
         sites: sites.clone(),
+        deploy_service: deploy_service.clone(),
         root_socket: root_socket.clone(),
         telemetry: Mutex::new(None),
         history: Mutex::new(VecDeque::with_capacity(MAX_TELEMETRY_HISTORY)),
@@ -437,7 +453,6 @@ pub fn router(
             }
         });
     }
-    origin.load_extra_origins(sites.state_dir());
     let (backup_routes, backup_handle) =
         crate::backups::routes_with_handle(sites.clone(), root_socket.clone());
     let protected = Router::new()
@@ -459,6 +474,9 @@ pub fn router(
                 .route("/panel/api/sites/{name}/{action}", post(site_action))
                 .with_state(operations),
         )
+        .merge(deploy_service.protected_routes())
+        .merge(observability.protected_routes())
+        .merge(uptime_monitor.routes())
         .merge(crate::settings::routes(auth.clone(), sites.clone()))
         .merge(backup_routes)
         .merge(crate::files::routes(sites.clone(), root_socket.clone()))
@@ -627,6 +645,24 @@ pub fn router(
             }),
         )
         .route(
+            "/panel/assets/deployments.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/deployments.js"),
+                )
+            }),
+        )
+        .route(
+            "/panel/assets/observability.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/observability.js"),
+                )
+            }),
+        )
+        .route(
             "/panel/assets/app.css",
             get(|| async {
                 (
@@ -640,6 +676,8 @@ pub fn router(
             post(auth::login).layer(DefaultBodyLimit::max(8192)),
         )
         .with_state(auth)
+        .merge(deploy_service.webhook_routes())
+        .merge(observability.public_routes())
         .merge(protected)
         .method_not_allowed_fallback(|| async {
             ApiError::new(
@@ -711,9 +749,15 @@ mod history_tests {
     async fn record_point_dedups_within_10s_and_caps_at_60() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("root.sock").to_str().unwrap().to_owned();
-        let sites = SiteManager::new(dir.path().join("data"), socket.clone(), "127.0.0.1".into(), 443).unwrap();
+        let sites = Arc::new(
+            SiteManager::new(dir.path().join("data"), socket.clone(), "127.0.0.1".into(), 443)
+                .unwrap(),
+        );
+        let origin = Arc::new(ManagementOrigin::parse("https://127.0.0.1").unwrap());
+        let deploy_service = DeployService::new(sites.clone(), origin, socket.clone());
         let ops = Operations {
-            sites: Arc::new(sites),
+            sites,
+            deploy_service,
             root_socket: socket,
             telemetry: Mutex::new(None),
             history: Mutex::new(VecDeque::with_capacity(MAX_TELEMETRY_HISTORY)),

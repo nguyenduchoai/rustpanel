@@ -591,6 +591,128 @@ pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
                 data: Some(data),
             }
         }
+        RootRequest::SiteDeployKey {
+            site,
+            owner_id,
+            generate,
+            rotate,
+        } => {
+            if let Err(e) = site.validate() {
+                return RootResponse::err(format!("SiteConfig bị từ chối: {e}"));
+            }
+            if let Err(e) =
+                crate::local_ownership::authorize(&site, owner_id.map(|id| (id, false)), false)
+            {
+                return RootResponse::err(e);
+            }
+            if !is_real_system_execution() {
+                if generate {
+                    return RootResponse::err("Live root helper required");
+                }
+                return RootResponse {
+                    ok: true,
+                    message: "OK".into(),
+                    logs: vec![],
+                    data: Some(serde_json::json!({
+                        "exists": false,
+                        "public_key": null,
+                        "fingerprint": null,
+                    })),
+                };
+            }
+            let ssh_dir = Path::new("/home").join(&site.system_user).join(".ssh");
+            let key_path = ssh_dir.join("rustpanel_deploy_ed25519");
+            let pub_path = ssh_dir.join("rustpanel_deploy_ed25519.pub");
+            if generate {
+                let Some(uid) = lookup_uid(&site.system_user) else {
+                    return RootResponse::err(format!(
+                        "Không tìm thấy user hệ thống {}.",
+                        site.system_user
+                    ));
+                };
+                let Some(gid) = lookup_gid(&site.system_user).or(Some(uid)) else {
+                    return RootResponse::err("Không xác định được group của site.");
+                };
+                if let Err(e) = std::fs::create_dir_all(&ssh_dir) {
+                    return RootResponse::err(format!("Không tạo được thư mục .ssh: {e}"));
+                }
+                let _ = std::os::unix::fs::chown(&ssh_dir, Some(uid), Some(gid));
+                let _ = std::fs::set_permissions(
+                    &ssh_dir,
+                    std::fs::Permissions::from_mode(0o700),
+                );
+                if rotate {
+                    let _ = std::fs::remove_file(&key_path);
+                    let _ = std::fs::remove_file(&pub_path);
+                }
+                if !key_path.exists() {
+                    let comment = format!("rustpanel-deploy-{}", site.name);
+                    let status = Command::new("ssh-keygen")
+                        .args(["-q", "-t", "ed25519", "-N", "", "-C", &comment, "-f"])
+                        .arg(&key_path)
+                        .status();
+                    match status {
+                        Ok(s) if s.success() => {
+                            let _ = std::os::unix::fs::chown(&key_path, Some(uid), Some(gid));
+                            let _ = std::fs::set_permissions(
+                                &key_path,
+                                std::fs::Permissions::from_mode(0o600),
+                            );
+                            let _ = std::os::unix::fs::chown(&pub_path, Some(uid), Some(gid));
+                            let _ = std::fs::set_permissions(
+                                &pub_path,
+                                std::fs::Permissions::from_mode(0o644),
+                            );
+                        }
+                        Ok(s) => {
+                            return RootResponse::err(format!(
+                                "ssh-keygen thất bại (mã {s})."
+                            ));
+                        }
+                        Err(e) => {
+                            return RootResponse::err(format!("Không chạy được ssh-keygen: {e}"));
+                        }
+                    }
+                }
+            }
+            if !pub_path.is_file() {
+                return RootResponse {
+                    ok: true,
+                    message: "Chưa có SSH Deploy Key.".into(),
+                    logs: vec![],
+                    data: Some(serde_json::json!({
+                        "exists": false,
+                        "public_key": null,
+                        "fingerprint": null,
+                    })),
+                };
+            }
+            let public_key = match std::fs::read_to_string(&pub_path) {
+                Ok(s) => s.trim().to_string(),
+                Err(e) => return RootResponse::err(format!("Không đọc được public key: {e}")),
+            };
+            let fingerprint = Command::new("ssh-keygen")
+                .args(["-lf"])
+                .arg(&pub_path)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+            RootResponse {
+                ok: true,
+                message: if generate {
+                    "Đã tạo SSH Deploy Key (Ed25519).".into()
+                } else {
+                    "OK".into()
+                },
+                logs: vec![],
+                data: Some(serde_json::json!({
+                    "exists": true,
+                    "public_key": public_key,
+                    "fingerprint": fingerprint,
+                })),
+            }
+        }
         RootRequest::SiteLogs {
             site,
             log_kind,

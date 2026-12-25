@@ -159,6 +159,30 @@ class HttpsConfigTest(unittest.TestCase):
                 if running():
                     nginx_option('-s','quit')
 
+    @unittest.skipUnless(shutil.which('openssl'), 'requires OpenSSL')
+    def test_domain_sslip_origin_preflight_and_self_signed_cert(self):
+        domain = 'console.203-0-113-7.sslip.io'
+        kind, host, ip_obj = installer.parse_target(domain)
+        self.assertEqual((kind, host, ip_obj), ('domain', domain, None))
+        with self.assertRaises(SystemExit):
+            installer.parse_target('localhost')
+        with self.assertRaises(SystemExit):
+            installer.parse_target('bad domain!')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            conf = root / '00-rustpanel-local.conf'
+            fake_run = lambda *args, **kwargs: (
+                b'' if args in (('nginx', '-t'), ('systemctl', 'reload-or-restart', 'nginx'))
+                else subprocess.run(args, check=True, stdout=subprocess.PIPE, **kwargs).stdout
+            )
+            with patch.object(installer, 'CONFIG', conf), patch.object(installer, 'ETC', root), \
+                 patch.object(installer, 'run', side_effect=fake_run):
+                installer.configure(domain, domain, '', '', is_domain=True, use_letsencrypt=False)
+            rendered = conf.read_text()
+            self.assertIn(f'server_name {domain};', rendered)
+            self.assertNotIn('default_server', rendered)
+            self.assertIn(f'RUSTPANEL_ORIGIN=https://{domain}', (root / 'local.env').read_text())
+
 
 if __name__ == '__main__':
     unittest.main()

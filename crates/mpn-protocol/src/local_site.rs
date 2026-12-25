@@ -38,6 +38,32 @@ fn https_repository(url: &str) -> bool {
         })
 }
 
+fn ssh_repository(url: &str) -> bool {
+    let Some((host, path)) = url.strip_prefix("git@").and_then(|s| s.split_once(':')) else {
+        return false;
+    };
+    let mut segments = path.split('/');
+    let mut count = 0usize;
+    let valid_path = segments.all(|part| {
+        count += 1;
+        !matches!(part, "" | "." | "..")
+            && !part.starts_with('-')
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
+    });
+    site::is_valid_hostname(host)
+        && !host.ends_with(".localhost")
+        && !host.ends_with(".local")
+        && !host.ends_with(".internal")
+        && count >= 1
+        && valid_path
+}
+
+fn allowed_repository(url: &str) -> bool {
+    https_repository(url) || ssh_repository(url)
+}
+
 fn valid_args(args: &[String]) -> bool {
     args.iter().all(|arg| {
         !arg.is_empty()
@@ -99,9 +125,9 @@ pub fn validate(site: &SiteConfig) -> Result<(), String> {
         }
         RuntimeConfig::Static { .. } | RuntimeConfig::Php { .. } => {
             if let Some(url) = site.codebase.git_repo_url.as_deref() {
-                if !https_repository(url) || site.codebase.git_branch.is_empty() {
+                if !allowed_repository(url) || site.codebase.git_branch.is_empty() {
                     return Err(
-                        "Cần URL kho Git HTTPS không chứa thông tin đăng nhập và tên nhánh.".into(),
+                        "Cần URL kho Git HTTPS (không chứa thông tin đăng nhập) hoặc SSH git@host:org/repo.git và tên nhánh.".into(),
                     );
                 }
             }
@@ -111,11 +137,11 @@ pub fn validate(site: &SiteConfig) -> Result<(), String> {
                 .codebase
                 .git_repo_url
                 .as_deref()
-                .is_some_and(https_repository)
+                .is_some_and(allowed_repository)
                 || site.codebase.git_branch.is_empty()
             {
                 return Err(
-                    "Cần URL kho Git HTTPS không chứa thông tin đăng nhập và tên nhánh.".into(),
+                    "Cần URL kho Git HTTPS (không chứa thông tin đăng nhập) hoặc SSH git@host:org/repo.git và tên nhánh.".into(),
                 );
             }
         }

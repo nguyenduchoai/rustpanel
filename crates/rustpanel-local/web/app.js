@@ -599,6 +599,11 @@ function updateDetails() {
   if (filesBtn) filesBtn.disabled = isBusy;
   const logsBtn = byId("manage-logs-btn");
   if (logsBtn) logsBtn.disabled = !session;
+  const autoDeployBtn = byId("manage-autodeploy-btn");
+  if (autoDeployBtn) {
+    autoDeployBtn.hidden = !site.git_branch;
+    autoDeployBtn.disabled = !session;
+  }
   const editBtn = byId("manage-edit-btn");
   if (editBtn) editBtn.disabled = isBusy || firstDeployFailed;
   const sslBtn = byId("manage-ssl-btn");
@@ -668,6 +673,8 @@ function configureForm() {
   byId("entry-label").textContent = runtime.entry || "";
   byId("runtime-entry").value = runtime.example || "";
   byId("python-field").hidden = kind !== "python";
+  const nodeBuildWrap = byId("node-build-fields");
+  if (nodeBuildWrap) nodeBuildWrap.hidden = kind !== "node";
   byId("memory-field").hidden = !runtime.entry;
   byId("runtime-memory").disabled = !runtime.entry;
   byId("site-port").setCustomValidity("");
@@ -697,10 +704,15 @@ function siteConfig() {
   const branch = byId("site-branch").value.trim();
   const useGit = !byId("git-fields").disabled;
   if (useGit) {
-    let url;
-    try { url = new URL(repo); } catch { /* Invalid URLs use the same field feedback. */ }
-    const publicUrl = url?.protocol === "https:" && url.pathname.length > 1 && !url.username && !url.password && !url.search && !url.hash;
-    if (!checked(byId("site-repo"), publicUrl, "Nhập URL HTTPS của kho Git công khai, không kèm thông tin đăng nhập.")) return;
+    let validHttps = false;
+    try {
+      const url = new URL(repo);
+      validHttps = url.protocol === "https:" && url.pathname.length > 1 && !url.username && !url.password && !url.search && !url.hash;
+    } catch { /* May be an SSH URL below. */ }
+    const validSsh = /^git@[A-Za-z0-9.-]+:[A-Za-z0-9._~/-]+$/.test(repo)
+      && !repo.includes("..")
+      && !repo.split(":")[1].split("/").some((p) => !p || p === "." || p.startsWith("-"));
+    if (!checked(byId("site-repo"), validHttps || validSsh, "Nhập URL Git HTTPS công khai (không kèm mật khẩu) hoặc SSH dạng git@github.com:org/repo.git.")) return;
     const validBranch = /^[a-zA-Z0-9_./-]+$/.test(branch) && !branch.startsWith("-") && !branch.includes("..");
     if (!checked(byId("site-branch"), validBranch, "Nhập tên nhánh Git hợp lệ, chẳng hạn main.")) return;
   }
@@ -727,7 +739,13 @@ function siteConfig() {
     case "static": runtime = { kind, spa_fallback: byId("spa").checked }; break;
     case "proxy": runtime = { kind, upstream_url: "http://127.0.0.1:" + port, pass_websocket: byId("websocket").checked }; break;
     case "php": runtime = { kind, version, app_preset: byId("php-preset")?.value || null, extensions: [], composer_install: false, php_ini_overrides: {}, max_children: 5 }; break;
-    case "node": runtime = { ...app, entry_script: entry, package_manager: "npm", build_script: null }; break;
+    case "node": {
+      const pm = byId("node-pm")?.value || "npm";
+      const buildRaw = byId("node-build-script")?.value.trim() || "";
+      if (buildRaw && !checked(byId("node-build-script"), /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(buildRaw), "Tên script build chỉ gồm chữ, số và ký tự . _ : - (tối đa 64 ký tự).")) return;
+      runtime = { ...app, entry_script: entry, package_manager: pm, build_script: buildRaw || null };
+      break;
+    }
     case "python": runtime = { ...app, runner_mode: byId("python-runner").value, app_target: entry, workers: 1, auto_install_deps: true }; break;
     case "go": runtime = { ...app, binary_name: "app", runtime_args: [], execution_mode: { mode: "build_from_source", package_path: entry, cgo_enabled: false } }; break;
     case "rust": runtime = { ...app, binary_name: entry, runtime_args: [], execution_mode: { mode: "build_from_source", cargo_bin: entry, features: [] } }; break;
@@ -906,13 +924,22 @@ async function loadSiteLogs(name) {
 
 byId("manage-logs-btn")?.addEventListener("click", () => {
   if (!selected || !session) return;
-  const targetSite = selected;
+  window.rustpanelOpenSiteLogs(selected);
+});
+window.rustpanelOpenSiteLogs = (targetSite) => {
+  if (!targetSite || !session) return;
   byId("site-logs-title").textContent = "Nhật ký · " + targetSite;
   byId("site-logs-dialog").dataset.site = targetSite;
   const site = sites.get(targetSite);
   byId("site-logs-kind").value = site?.runtime === "php" ? "php_fpm" : "service";
   siteLogsDialog.showModal();
   loadSiteLogs(targetSite);
+};
+byId("manage-autodeploy-btn")?.addEventListener("click", () => {
+  if (!selected) return;
+  const targetSite = selected;
+  if (manageDialog.open) manageDialog.close();
+  window.rustpanelOpenDeployments?.(targetSite);
 });
 byId("site-logs-kind")?.addEventListener("change", () => {
   const name = siteLogsDialog.dataset.site;

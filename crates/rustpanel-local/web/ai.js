@@ -757,6 +757,13 @@
     }
   });
 
+  window.rustpanelAskAi = (prompt) => {
+    if (!session) return;
+    openDrawer();
+    chatInput.value = prompt || "";
+    chatInput.focus();
+  };
+
   document.addEventListener("rustpanel-session-changed", () => {
     initialLoaded = false;
     chatHistory = [];

@@ -2,7 +2,20 @@ use super::{owner_command, run_as_owner_checked};
 
 /// Apply a fast-forward for a locally managed website without discarding local data.
 pub(super) fn fast_forward(owner: &str, dir: &str, url: &str, branch: &str) -> Result<(), String> {
-    let git = |args: &[&str]| run_as_owner_checked(owner, dir, "git", args, &[]);
+    let key_path = std::path::Path::new("/home")
+        .join(owner)
+        .join(".ssh/rustpanel_deploy_ed25519");
+    let ssh_cmd = key_path.is_file().then(|| {
+        format!(
+            "ssh -i {} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes",
+            key_path.display()
+        )
+    });
+    let mut git_env: Vec<(&str, &str)> = vec![("GIT_TERMINAL_PROMPT", "0")];
+    if let Some(cmd) = ssh_cmd.as_deref() {
+        git_env.push(("GIT_SSH_COMMAND", cmd));
+    }
+    let git = |args: &[&str]| run_as_owner_checked(owner, dir, "git", args, &git_env);
     // Read the configured URL. Git may legitimately route it through a local mirror.
     let source = owner_command(owner, dir, "git", &[])
         .args(["config", "--local", "--get-all", "remote.origin.url"])

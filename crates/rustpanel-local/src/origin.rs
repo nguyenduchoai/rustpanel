@@ -72,6 +72,10 @@ pub struct ManagementOrigin {
 }
 
 impl ManagementOrigin {
+    pub fn primary_origin(&self) -> &str {
+        &self.primary.serialized
+    }
+
     pub fn parse(value: &str) -> io::Result<Self> {
         let (primary, host) = ParsedOrigin::parse(value)?;
         let port = primary.port;
@@ -177,6 +181,18 @@ impl ManagementOrigin {
                 "Host không khớp địa chỉ quản trị.",
             ));
         }
+        let is_deploy_webhook = *request.method() == Method::POST
+            && request.uri().path().starts_with("/panel/hooks/deploy/");
+        let is_public_ingest = request.uri().path().starts_with("/panel/ingest/")
+            && matches!(
+                *request.method(),
+                Method::GET | Method::POST | Method::OPTIONS
+            );
+        if is_deploy_webhook || is_public_ingest {
+            // Git webhooks and browser analytics/error beacons do not use same-origin panel auth.
+            // Host validation still applies above; authenticity is verified by HMAC/ingest key.
+            return Ok(());
+        }
         let safe_method = matches!(*request.method(), Method::GET | Method::HEAD);
         let origin_present = headers.contains_key(header::ORIGIN);
         let origin_val = single_header(headers, header::ORIGIN.as_str());
@@ -242,10 +258,22 @@ pub async fn protect_origin(
     request: Request,
     next: Next,
 ) -> Response {
+    let is_ingest = request.uri().path().starts_with("/panel/ingest/");
     let mut response = match origin.check(&request) {
         Ok(()) => next.run(request).await,
         Err(error) => error.into_response(),
     };
+    if is_ingest {
+        // Keep cross-origin resource/CORS/cache headers intact so customer sites can load sdk.js
+        // and send analytics/error beacons cross-origin.
+        response
+            .headers_mut()
+            .insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+        response
+            .headers_mut()
+            .insert("x-frame-options", HeaderValue::from_static("DENY"));
+        return response;
+    }
     for (name, value) in SECURITY_HEADERS {
         response
             .headers_mut()
@@ -353,5 +381,67 @@ mod tests {
                 .unwrap();
             assert!(origin.check(&req).is_err());
         }
+    }
+
+    #[test]
+    fn deploy_webhook_allows_missing_origin_but_enforces_host() {
+        let origin = ManagementOrigin::parse("https://panel.example.com").unwrap();
+        assert_eq!(origin.primary_origin(), "https://panel.example.com");
+
+        let ok_hook = Request::builder()
+            .method(Method::POST)
+            .uri("/panel/hooks/deploy/demo")
+            .header(header::HOST, "panel.example.com")
+            .body(Body::empty())
+            .unwrap();
+        assert!(origin.check(&ok_hook).is_ok());
+
+        let bad_host = Request::builder()
+            .method(Method::POST)
+            .uri("/panel/hooks/deploy/demo")
+            .header(header::HOST, "evil.example.com")
+            .body(Body::empty())
+            .unwrap();
+        let err = origin.check(&bad_host).unwrap_err();
+        assert_eq!(err.into_response().status(), StatusCode::MISDIRECTED_REQUEST);
+
+        let login_no_origin = Request::builder()
+            .method(Method::POST)
+            .uri("/panel/api/login")
+            .header(header::HOST, "panel.example.com")
+            .body(Body::empty())
+            .unwrap();
+        let err = origin.check(&login_no_origin).unwrap_err();
+        assert_eq!(err.into_response().status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn public_ingest_allows_cross_origin_but_enforces_host() {
+        let origin = ManagementOrigin::parse("https://panel.example.com").unwrap();
+        let sdk = Request::builder()
+            .method(Method::GET)
+            .uri("/panel/ingest/sdk.js")
+            .header(header::HOST, "panel.example.com")
+            .body(Body::empty())
+            .unwrap();
+        assert!(origin.check(&sdk).is_ok());
+
+        let event = Request::builder()
+            .method(Method::POST)
+            .uri("/panel/ingest/events/demo")
+            .header(header::HOST, "panel.example.com")
+            .header(header::ORIGIN, "https://shop.customer.com")
+            .body(Body::empty())
+            .unwrap();
+        assert!(origin.check(&event).is_ok());
+
+        let bad_host = Request::builder()
+            .method(Method::POST)
+            .uri("/panel/ingest/events/demo")
+            .header(header::HOST, "evil.example.com")
+            .body(Body::empty())
+            .unwrap();
+        let err = origin.check(&bad_host).unwrap_err();
+        assert_eq!(err.into_response().status(), StatusCode::MISDIRECTED_REQUEST);
     }
 }

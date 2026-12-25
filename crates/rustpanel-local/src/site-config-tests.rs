@@ -38,11 +38,16 @@ fn validated_site_uses_canonical_identity_and_a_credential_free_source() {
         "https://user:password@example.com/org/web.git",
         "http://example.com/org/web.git",
         "https://example.com/org/web.git?token=password",
+        "git@-evil:org/web.git",
+        "git@localhost:org/web.git",
+        "git@github.com:../etc/passwd",
     ] {
         s.codebase.git_repo_url = Some(source.into());
         let err = local_site::validate(&s).unwrap_err();
         assert!(!err.contains("password"));
     }
+    s.codebase.git_repo_url = Some("git@github.com:org/private-app.git".into());
+    assert!(local_site::validate(&s).is_ok());
     s.codebase.git_repo_url = Some("https://example.com/group/web.git".into());
     assert!(local_site::validate(&s).is_ok());
     let mut changed = s.clone();

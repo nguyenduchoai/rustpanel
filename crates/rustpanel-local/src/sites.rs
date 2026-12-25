@@ -110,6 +110,32 @@ impl SiteManager {
         })
     }
 
+    pub(crate) fn list_configs(&self) -> Result<Vec<(SiteSummary, SiteConfig)>, SiteError> {
+        self.store.read(|registry| {
+            Ok(registry
+                .sites
+                .values()
+                .map(|entry| (entry.summary(entry.last()), entry.config.clone()))
+                .collect())
+        })
+    }
+
+    pub(crate) fn operation_summary(
+        &self,
+        name: &str,
+        op_id: Uuid,
+    ) -> Result<Option<SiteSummary>, SiteError> {
+        self.store.read(|registry| {
+            Ok(registry.sites.get(name).and_then(|entry| {
+                entry
+                    .operations
+                    .iter()
+                    .find(|op| op.id == op_id)
+                    .map(|op| entry.summary(op))
+            }))
+        })
+    }
+
     pub(crate) fn backup_sources(&self) -> Result<Vec<String>, SiteError> {
         self.store.read(|registry| {
             Ok(registry
@@ -505,6 +531,10 @@ pub struct SiteUpdatePatch {
     pub pass_websocket: Option<bool>,
     pub git_branch: Option<String>,
     pub nginx_options: Option<mpn_protocol::SiteNginxOptions>,
+    #[serde(default)]
+    pub node_package_manager: Option<mpn_protocol::NodePackageManager>,
+    #[serde(default)]
+    pub node_build_script: Option<String>,
 }
 
 fn apply_site_patch(candidate: &mut SiteConfig, patch: &SiteUpdatePatch) -> Result<(), SiteError> {
@@ -582,6 +612,39 @@ fn apply_site_patch(candidate: &mut SiteConfig, patch: &SiteUpdatePatch) -> Resu
             ));
         }
         candidate.codebase.git_branch = branch.trim().to_string();
+    }
+    if let Some(pm) = &patch.node_package_manager {
+        match &mut candidate.runtime {
+            mpn_protocol::RuntimeConfig::Node {
+                package_manager, ..
+            } => {
+                *package_manager = pm.clone();
+            }
+            _ => {
+                return Err(SiteError::new(
+                    400,
+                    "Chỉ website Node.js mới hỗ trợ cấu hình trình quản lý gói.",
+                ));
+            }
+        }
+    }
+    if let Some(script) = &patch.node_build_script {
+        match &mut candidate.runtime {
+            mpn_protocol::RuntimeConfig::Node { build_script, .. } => {
+                let trimmed = script.trim();
+                *build_script = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                };
+            }
+            _ => {
+                return Err(SiteError::new(
+                    400,
+                    "Chỉ website Node.js mới hỗ trợ script build.",
+                ));
+            }
+        }
     }
     Ok(())
 }

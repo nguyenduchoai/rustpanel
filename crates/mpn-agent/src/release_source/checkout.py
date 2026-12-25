@@ -106,7 +106,14 @@ def stage(base, dest, url, branch, mode):
         args = ["git", "clone", "--quiet", "--single-branch", "--branch", branch]
         if old_commit is None:
             args.extend(["--depth", "1"])
-        subprocess.run([*args, "--", url, dest], capture_output=True, check=True)
+        git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        deploy_key = Path.home() / ".ssh" / "rustpanel_deploy_ed25519"
+        if deploy_key.is_file():
+            git_env["GIT_SSH_COMMAND"] = (
+                f"ssh -i {deploy_key} -o IdentitiesOnly=yes "
+                "-o StrictHostKeyChecking=accept-new -o BatchMode=yes"
+            )
+        subprocess.run([*args, "--", url, dest], capture_output=True, check=True, env=git_env)
         if old_commit:
             git(dest, "merge-base", "--is-ancestor", old_commit, "HEAD")
         (dest / ".git/rustpanel-base").write_text(old_commit or "")
