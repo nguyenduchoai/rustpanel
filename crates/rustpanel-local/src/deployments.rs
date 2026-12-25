@@ -1,4 +1,5 @@
 use crate::{
+    auth::Session,
     http_error::ApiError,
     origin::{single_header, ManagementOrigin},
     sites::{SiteManager, SiteSummary},
@@ -8,7 +9,7 @@ use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use chrono::{DateTime, Utc};
 use ring::{
@@ -975,13 +976,26 @@ async fn fetch_remote_branch_sha(repo_url: &str, branch: &str) -> Option<String>
     }
 }
 
-async fn list_deployments(State(svc): State<Arc<DeployService>>) -> Result<Json<Value>, ApiError> {
-    let site_list = svc.sites.list_configs()?;
+async fn list_deployments(
+    Extension(session): Extension<Session>,
+    State(svc): State<Arc<DeployService>>,
+) -> Result<Json<Value>, ApiError> {
+    let site_list: Vec<_> = svc
+        .sites
+        .list_configs()?
+        .into_iter()
+        .filter(|(s, _)| session.can_view_site(&s.name))
+        .collect();
     let (configs, history): (BTreeMap<String, SiteDeployConfig>, Vec<DeploymentRecord>) = {
         let state = svc.state.lock().map_err(|_| ApiError::internal())?;
         (
             state.configs.clone(),
-            state.history.iter().cloned().collect(),
+            state
+                .history
+                .iter()
+                .filter(|r| session.can_view_site(&r.site))
+                .cloned()
+                .collect(),
         )
     };
 
@@ -997,7 +1011,11 @@ async fn list_deployments(State(svc): State<Arc<DeployService>>) -> Result<Json<
             poll_enabled_count += 1;
         }
         let last_deploy = history.iter().find(|r| r.site == summary.name).cloned();
-        sites_out.push(svc.site_deploy_entry(summary, dcfg, last_deploy));
+        let mut entry = svc.site_deploy_entry(summary, dcfg, last_deploy);
+        if !session.can_write() {
+            entry["webhook_secret"] = Value::String(String::new());
+        }
+        sites_out.push(entry);
     }
 
     let running_count = history
@@ -1040,10 +1058,12 @@ struct UpdateDeployConfigBody {
 }
 
 async fn update_deploy_config(
+    Extension(session): Extension<Session>,
     State(svc): State<Arc<DeployService>>,
     body: Result<Json<UpdateDeployConfigBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(req) = body?;
+    session.require_site_write(&req.site)?;
     let site_summary = svc
         .sites
         .list_configs()?
@@ -1119,10 +1139,12 @@ struct TriggerDeployBody {
 }
 
 async fn manual_trigger_deploy(
+    Extension(session): Extension<Session>,
     State(svc): State<Arc<DeployService>>,
     body: Result<Json<TriggerDeployBody>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Json(req) = body?;
+    session.require_site_write(&req.site)?;
     let msg = req
         .commit_message
         .as_deref()
@@ -1147,9 +1169,11 @@ struct DeployKeyBody {
 }
 
 async fn get_deploy_key(
+    Extension(session): Extension<Session>,
     State(svc): State<Arc<DeployService>>,
     Path(site_name): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_site_read(&site_name)?;
     if !mpn_protocol::site::is_valid_site_name(&site_name) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "Tên site không hợp lệ."));
     }
@@ -1169,10 +1193,12 @@ async fn get_deploy_key(
 }
 
 async fn generate_deploy_key(
+    Extension(session): Extension<Session>,
     State(svc): State<Arc<DeployService>>,
     Path(site_name): Path<String>,
     body: Result<Json<DeployKeyBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_site_write(&site_name)?;
     if !mpn_protocol::site::is_valid_site_name(&site_name) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "Tên site không hợp lệ."));
     }
@@ -1483,6 +1509,7 @@ mod tests {
 
         // Enable webhook and rotate secret
         let res = update_deploy_config(
+            Extension(Session::test_admin()),
             State(svc.clone()),
             Ok(Json(UpdateDeployConfigBody {
                 site: "demo".into(),
@@ -1505,6 +1532,7 @@ mod tests {
 
         // Rotate again produces a different secret
         let res2 = update_deploy_config(
+            Extension(Session::test_admin()),
             State(svc.clone()),
             Ok(Json(UpdateDeployConfigBody {
                 site: "demo".into(),

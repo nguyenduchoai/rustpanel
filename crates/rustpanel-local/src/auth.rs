@@ -3,6 +3,7 @@ use crate::{
     credentials::{random_bytes, valid_username, Account, MAX_PASSWORD},
     http_error::ApiError,
     origin::single_header,
+    users::{self, UserAccess, UserRole},
 };
 use axum::{
     extract::{rejection::JsonRejection, Request, State},
@@ -38,6 +39,11 @@ const MAX_TOTAL_ATTEMPTS: usize = 64;
 pub struct SessionInfo {
     username: String,
     csrf: String,
+    role: UserRole,
+    is_admin: bool,
+    can_write: bool,
+    allowed_sites: Vec<String>,
+    allowed_databases: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -46,11 +52,102 @@ pub struct Session {
     info: SessionInfo,
     expires: Instant,
     revision: [u8; 16],
+    pub(crate) is_super_admin: bool,
+    pub(crate) access: UserAccess,
 }
 
 impl Session {
+    #[cfg(test)]
+    pub(crate) fn test_admin() -> Self {
+        let access = UserAccess::super_admin();
+        Self {
+            id: "test-session".into(),
+            info: SessionInfo {
+                username: "admin".into(),
+                csrf: "test-csrf".into(),
+                role: access.role,
+                is_admin: true,
+                can_write: true,
+                allowed_sites: Vec::new(),
+                allowed_databases: Vec::new(),
+            },
+            expires: Instant::now() + SESSION_TTL,
+            revision: [0u8; 16],
+            is_super_admin: true,
+            access,
+        }
+    }
+
     pub(crate) fn handle(&self) -> &str {
         &self.id
+    }
+
+    pub(crate) fn username(&self) -> &str {
+        &self.info.username
+    }
+
+    pub(crate) fn is_admin(&self) -> bool {
+        self.access.role.is_admin()
+    }
+
+    pub(crate) fn can_write(&self) -> bool {
+        self.access.role.can_write()
+    }
+
+    pub(crate) fn require_admin(&self) -> Result<(), ApiError> {
+        if self.is_admin() {
+            Ok(())
+        } else {
+            Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "Chỉ quản trị viên mới được phép thực hiện thao tác này.",
+            ))
+        }
+    }
+
+    pub(crate) fn can_view_site(&self, site: &str) -> bool {
+        self.is_admin() || self.access.allowed_sites.contains(site)
+    }
+
+    pub(crate) fn require_site_read(&self, site: &str) -> Result<(), ApiError> {
+        if self.can_view_site(site) {
+            Ok(())
+        } else {
+            Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "Tài khoản không được phân quyền truy cập website này.",
+            ))
+        }
+    }
+
+    pub(crate) fn require_site_write(&self, site: &str) -> Result<(), ApiError> {
+        if self.can_view_site(site) && self.can_write() {
+            Ok(())
+        } else {
+            Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "Tài khoản không có quyền thao tác ghi trên website này.",
+            ))
+        }
+    }
+
+    pub(crate) fn can_view_db(&self, engine: &str, db_name: &str) -> bool {
+        if self.is_admin() {
+            return true;
+        }
+        let key = format!("{}:{}", engine.to_ascii_lowercase(), db_name.to_ascii_lowercase());
+        self.access.allowed_databases.contains(&key)
+    }
+
+    pub(crate) fn require_db_write(&self, engine: &str, db_name: &str) -> Result<(), ApiError> {
+        if self.can_view_db(engine, db_name) && self.can_write() {
+            Ok(())
+        } else {
+            Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "Tài khoản không có quyền thao tác trên cơ sở dữ liệu này.",
+            ))
+        }
     }
 }
 
@@ -62,6 +159,7 @@ struct AuthState {
 
 pub struct Auth {
     account_path: std::path::PathBuf,
+    users_dir: Mutex<Option<std::path::PathBuf>>,
     state: Mutex<AuthState>,
     verifying: Arc<Semaphore>,
 }
@@ -77,8 +175,31 @@ impl Auth {
     pub fn new(account: Account) -> Self {
         Self {
             account_path: account.path,
+            users_dir: Mutex::new(None),
             state: Mutex::default(),
             verifying: Arc::new(Semaphore::new(2)),
+        }
+    }
+
+    pub fn attach_users_dir(&self, dir: &std::path::Path) {
+        if let Ok(mut guard) = self.users_dir.lock() {
+            *guard = Some(dir.to_path_buf());
+        }
+    }
+
+    pub(crate) fn users_dir(&self) -> Option<std::path::PathBuf> {
+        self.users_dir.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub(crate) fn primary_username(&self) -> Option<String> {
+        self.account().ok().map(|a| a.username)
+    }
+
+    pub fn revoke_user(&self, username: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            state
+                .sessions
+                .retain(|_, s| s.is_super_admin || s.info.username != username);
         }
     }
 
@@ -104,7 +225,14 @@ impl Auth {
         Account::load(&self.account_path).map_err(|_| ApiError::internal())
     }
 
-    fn issue(&self, verified: &Account, previous: Option<&str>) -> Result<Session, ApiError> {
+    fn issue(
+        &self,
+        username: String,
+        revision: [u8; 16],
+        is_super_admin: bool,
+        access: UserAccess,
+        previous: Option<&str>,
+    ) -> Result<Session, ApiError> {
         let token = || {
             random_bytes::<32>()
                 .map(hex::encode)
@@ -114,20 +242,27 @@ impl Auth {
         let session = Session {
             id: token()?,
             info: SessionInfo {
-                username: verified.username.clone(),
+                username: username.clone(),
                 csrf: token()?,
+                role: access.role,
+                is_admin: access.role.is_admin(),
+                can_write: access.role.can_write(),
+                allowed_sites: access.allowed_sites.iter().cloned().collect(),
+                allowed_databases: access.allowed_databases.iter().cloned().collect(),
             },
             expires: now + SESSION_TTL,
-            revision: verified.revision(),
+            revision,
+            is_super_admin,
+            access,
         };
         let mut state = self.state.lock().map_err(|_| ApiError::internal())?;
-        if self.account()?.revision() != verified.revision() {
+        if is_super_admin && self.account()?.revision() != revision {
             return Err(ApiError::unauthorized());
         }
         state.sessions.retain(|id, entry| {
             entry.expires > now
-                && entry.revision == verified.revision()
                 && Some(id.as_str()) != previous
+                && (!entry.is_super_admin || !is_super_admin || entry.revision == revision)
         });
         if state.sessions.len() >= 64 {
             if let Some(oldest) = state
@@ -154,13 +289,24 @@ impl Auth {
             .filter(|s| s.expires > Instant::now())
             .cloned()
             .ok_or_else(ApiError::unauthorized)?;
-        if session.revision != self.account()?.revision() {
-            self.state
-                .lock()
-                .map_err(|_| ApiError::internal())?
-                .sessions
-                .retain(|_, entry| entry.revision != session.revision);
-            return Err(ApiError::unauthorized());
+        if session.is_super_admin {
+            if session.revision != self.account()?.revision() {
+                self.state
+                    .lock()
+                    .map_err(|_| ApiError::internal())?
+                    .sessions
+                    .retain(|_, entry| !entry.is_super_admin || entry.revision != session.revision);
+                return Err(ApiError::unauthorized());
+            }
+        } else {
+            let Some(dir) = self.users_dir() else {
+                return Err(ApiError::unauthorized());
+            };
+            let current = users::current_sub_user_state(&dir, &session.info.username);
+            if current.as_ref().map(|(rev, _)| *rev) != Some(session.revision) {
+                self.revoke_user(&session.info.username);
+                return Err(ApiError::unauthorized());
+            }
         }
         Ok(session)
     }
@@ -188,18 +334,48 @@ pub async fn login(
     let peer = single_header(&headers, "x-real-ip").and_then(|value| value.parse().ok());
     auth.register_attempt(Instant::now(), peer)?;
     let account = auth.account()?;
+    let users_dir = auth.users_dir();
+    let username = login.username.clone();
     let verified = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        account
-            .verify(&login.username, password.as_bytes())
-            .then_some(account)
+        if account.verify(&username, password.as_bytes()) {
+            return Some((
+                account.username.clone(),
+                account.revision(),
+                true,
+                UserAccess::super_admin(),
+            ));
+        }
+        if let Some(dir) = users_dir {
+            if let Some((u, rev, access)) =
+                users::verify_sub_user(&dir, &username, password.as_bytes())
+            {
+                return Some((u, rev, false, access));
+            }
+        }
+        None
     })
     .await
     .map_err(|_| ApiError::internal())?
     .ok_or_else(invalid)?;
-    let session = auth.issue(&verified, cookie_id(&headers))?;
+    let session = auth.issue(
+        verified.0,
+        verified.1,
+        verified.2,
+        verified.3,
+        cookie_id(&headers),
+    )?;
     let cookie = session_cookie(&session.id, SESSION_TTL.as_secs())?;
     Ok(([(header::SET_COOKIE, cookie)], Json(session.info)).into_response())
+}
+
+pub async fn require_admin(request: Request, next: Next) -> Result<Response, ApiError> {
+    let session = request
+        .extensions()
+        .get::<Session>()
+        .ok_or_else(ApiError::unauthorized)?;
+    session.require_admin()?;
+    Ok(next.run(request).await)
 }
 
 pub async fn require_session(

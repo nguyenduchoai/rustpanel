@@ -1,5 +1,5 @@
 use crate::{
-    auth::{self, Auth},
+    auth::{self, Auth, Session},
     deployments::{DeployService, DeployTrigger},
     http_error::ApiError,
     observability::ObservabilityService,
@@ -17,7 +17,7 @@ use axum::{
     middleware,
     response::{Html, IntoResponse, Redirect},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use chrono::{DateTime, Utc};
 use mpn_agent::{collect_local_telemetry, root_client};
@@ -191,7 +191,10 @@ struct Overview {
     sites: Vec<SiteSummary>,
 }
 
-async fn overview(State(ops): State<Arc<Operations>>) -> Result<Json<Overview>, ApiError> {
+async fn overview(
+    Extension(session): Extension<Session>,
+    State(ops): State<Arc<Operations>>,
+) -> Result<Json<Overview>, ApiError> {
     let (telemetry, helper, sites) = tokio::join!(
         ops.telemetry(),
         root_client::call_root(&ops.root_socket, &RootRequest::Ping, Duration::from_secs(2)),
@@ -199,11 +202,15 @@ async fn overview(State(ops): State<Arc<Operations>>) -> Result<Json<Overview>, 
     );
     let telemetry = telemetry?;
     let telemetry_history = ops.telemetry_history().await;
+    let visible_sites = sites?
+        .into_iter()
+        .filter(|s| session.can_view_site(&s.name))
+        .collect();
     Ok(Json(Overview {
         telemetry,
         telemetry_history,
         helper_online: helper.is_ok_and(|reply| reply.ok),
-        sites: sites?,
+        sites: visible_sites,
     }))
 }
 
@@ -220,10 +227,12 @@ pub(crate) fn idempotency_key(headers: &HeaderMap) -> Result<Option<Uuid>, ApiEr
 }
 
 async fn create_site(
+    Extension(session): Extension<Session>,
     State(ops): State<Arc<Operations>>,
     headers: HeaderMap,
     body: Result<Json<SiteConfig>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
+    session.require_admin()?;
     let Json(site) = body?;
     let summary = ops.sites.create(site, idempotency_key(&headers)?).await?;
     Ok((StatusCode::CREATED, Json(summary)))
@@ -257,6 +266,7 @@ fn parse_log_kind(raw: Option<&str>) -> Result<(&'static str, SiteLogKind), ApiE
 }
 
 async fn update_site(
+    Extension(session): Extension<Session>,
     State(ops): State<Arc<Operations>>,
     headers: HeaderMap,
     path: Result<Path<String>, PathRejection>,
@@ -264,6 +274,7 @@ async fn update_site(
 ) -> Result<Json<SiteSummary>, ApiError> {
     let Path(name) =
         path.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Đường dẫn không hợp lệ."))?;
+    session.require_site_write(&name)?;
     let Json(patch) = body?;
     Ok(Json(
         ops.sites
@@ -273,11 +284,13 @@ async fn update_site(
 }
 
 async fn delete_site(
+    Extension(session): Extension<Session>,
     State(ops): State<Arc<Operations>>,
     headers: HeaderMap,
     path: Result<Path<String>, PathRejection>,
     body: Result<Json<DeleteSiteBody>, JsonRejection>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    session.require_admin()?;
     let Path(name) =
         path.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Đường dẫn không hợp lệ."))?;
     let Json(req) = body?;
@@ -289,12 +302,14 @@ async fn delete_site(
 }
 
 async fn site_logs(
+    Extension(session): Extension<Session>,
     State(ops): State<Arc<Operations>>,
     path: Result<Path<String>, PathRejection>,
     query: Result<Query<SiteLogsQuery>, QueryRejection>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let Path(name) =
         path.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Đường dẫn không hợp lệ."))?;
+    session.require_site_read(&name)?;
     let Query(q) =
         query.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Tham số logs không hợp lệ."))?;
     let (kind_label, kind) = parse_log_kind(q.kind.as_deref())?;
@@ -333,11 +348,13 @@ fn default_true() -> bool {
 }
 
 async fn site_ssl_status(
+    Extension(session): Extension<Session>,
     State(ops): State<Arc<Operations>>,
     path: Result<Path<String>, PathRejection>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let Path(name) =
         path.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Đường dẫn không hợp lệ."))?;
+    session.require_site_read(&name)?;
     let (_, site) = ops.sites.site_config(&name)?;
     let data = root_rpc::call_data(
         &ops.root_socket,
@@ -352,6 +369,7 @@ async fn site_ssl_status(
 }
 
 async fn install_site_custom_ssl(
+    Extension(session): Extension<Session>,
     State(ops): State<Arc<Operations>>,
     headers: HeaderMap,
     path: Result<Path<String>, PathRejection>,
@@ -359,6 +377,7 @@ async fn install_site_custom_ssl(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let Path(name) =
         path.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Đường dẫn không hợp lệ."))?;
+    session.require_site_write(&name)?;
     let Json(req) = body?;
     let (owner_id, site) = ops.sites.site_config(&name)?;
     let data = root_rpc::call_data(
@@ -399,12 +418,14 @@ async fn install_site_custom_ssl(
 }
 
 async fn site_action(
+    Extension(session): Extension<Session>,
     State(ops): State<Arc<Operations>>,
     headers: HeaderMap,
     path: Result<Path<(String, String)>, PathRejection>,
 ) -> Result<Json<SiteSummary>, ApiError> {
     let Path((name, action)) =
         path.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Đường dẫn không hợp lệ."))?;
+    session.require_site_write(&name)?;
     let summary = ops
         .sites
         .action(&name, &action, idempotency_key(&headers)?)
@@ -422,6 +443,7 @@ pub fn router(
     sites: Arc<SiteManager>,
     root_socket: String,
 ) -> Router {
+    auth.attach_users_dir(sites.state_dir());
     origin.load_extra_origins(sites.state_dir());
     let deploy_service = DeployService::new(sites.clone(), origin.clone(), root_socket.clone());
     deploy_service.spawn_background();
@@ -478,27 +500,32 @@ pub fn router(
         .merge(observability.protected_routes())
         .merge(uptime_monitor.routes())
         .merge(crate::settings::routes(auth.clone(), sites.clone()))
-        .merge(backup_routes)
         .merge(crate::files::routes(sites.clone(), root_socket.clone()))
         .merge(crate::databases::routes(root_socket.clone()))
-        .merge(crate::cron::routes(root_socket.clone()))
-        .merge(crate::docker::routes(root_socket.clone()))
-        .merge(crate::apps::routes(root_socket.clone()))
-        .merge(crate::system::routes(root_socket.clone()))
-        .merge(crate::security::routes(root_socket.clone()))
-        .merge(crate::runtimes::routes(root_socket.clone()))
-        .merge(crate::tunnel::routes(
-            sites.clone(),
-            origin.clone(),
-            root_socket.clone(),
-        ))
-        .merge(crate::ai::routes(
-            sites.clone(),
-            root_socket,
-            backup_handle,
-            origin.clone(),
-        ))
-        .merge(crate::migrations::routes(sites))
+        .merge(
+            Router::new()
+                .merge(backup_routes)
+                .merge(crate::cron::routes(root_socket.clone()))
+                .merge(crate::docker::routes(root_socket.clone()))
+                .merge(crate::apps::routes(root_socket.clone()))
+                .merge(crate::system::routes(root_socket.clone()))
+                .merge(crate::security::routes(root_socket.clone()))
+                .merge(crate::runtimes::routes(root_socket.clone()))
+                .merge(crate::tunnel::routes(
+                    sites.clone(),
+                    origin.clone(),
+                    root_socket.clone(),
+                ))
+                .merge(crate::ai::routes(
+                    sites.clone(),
+                    root_socket.clone(),
+                    backup_handle,
+                    origin.clone(),
+                ))
+                .merge(crate::migrations::routes(sites.clone()))
+                .merge(crate::users::routes(auth.clone(), sites, root_socket))
+                .route_layer(middleware::from_fn(auth::require_admin)),
+        )
         .route_layer(middleware::from_fn_with_state(
             auth.clone(),
             auth::require_session,
@@ -659,6 +686,15 @@ pub fn router(
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/observability.js"),
+                )
+            }),
+        )
+        .route(
+            "/panel/assets/users.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/users.js"),
                 )
             }),
         )

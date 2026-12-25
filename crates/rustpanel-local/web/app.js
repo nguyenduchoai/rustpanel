@@ -125,6 +125,40 @@ function showPassword(visible) {
   byId("toggle-password").setAttribute("aria-pressed", String(visible));
 }
 
+function applyRoleUi() {
+  const isAdmin = Boolean(session?.is_admin);
+  const canWrite = Boolean(session?.can_write);
+  const roleBadge = byId("account-role-badge");
+  if (roleBadge) {
+    const map = {
+      super_admin: ["Super Admin", "good"],
+      admin: ["Admin", "good"],
+      operator: ["Kỹ thuật viên", "busy"],
+      viewer: ["Chỉ xem", "neutral"],
+    };
+    const [label, tone] = map[session?.role] || ["User", "neutral"];
+    roleBadge.textContent = label;
+    roleBadge.dataset.tone = tone;
+    roleBadge.hidden = !session;
+  }
+  for (const el of document.querySelectorAll('[data-admin-only="1"]')) {
+    el.hidden = !isAdmin;
+  }
+  for (const id of ["open-ai-drawer", "new-site", "open-backups", "open-import", "manage-delete-btn", "overview-goto-system"]) {
+    const el = byId(id);
+    if (el) el.hidden = !isAdmin;
+  }
+  for (const goto of ["docker", "security"]) {
+    const card = document.querySelector(`.summary-card[data-goto="${goto}"]`);
+    if (card) card.hidden = !isAdmin;
+  }
+  if (!isAdmin) {
+    const banner = byId("backup-alert-banner");
+    if (banner) banner.hidden = true;
+  }
+  if (byId("manage-env-btn")) byId("manage-env-btn").disabled = !canWrite;
+}
+
 function enterDashboard(credentials) {
   if (typeof credentials?.username !== "string" || typeof credentials.csrf !== "string" || !credentials.csrf) {
     throw errorWithStatus("VPS trả về phiên đăng nhập không hợp lệ.", 502);
@@ -133,6 +167,7 @@ function enterDashboard(credentials) {
   document.dispatchEvent(new Event("rustpanel-session-changed"));
   byId("password").value = "";
   byId("account-name").textContent = session.username;
+  applyRoleUi();
   byId("connecting").hidden = true;
   byId("login-view").hidden = true;
   byId("dashboard").hidden = false;
@@ -378,7 +413,10 @@ function renderResourceCharts(history) {
 async function refreshBackupAlert(force = false) {
   const banner = byId("backup-alert-banner");
   const textEl = byId("backup-alert-text");
-  if (!banner || !textEl || !session) return;
+  if (!banner || !textEl || !session || !session.is_admin) {
+    if (banner) banner.hidden = true;
+    return;
+  }
 
   const activeSites = Array.from(sites.values())
     .filter((s) => s.status !== "removed")
@@ -591,9 +629,10 @@ function updateDetails() {
   byId("control-hint").textContent = site.imported ? "RustPanel quản lý cả dịch vụ web và dữ liệu của website đã nhập. Để bật HTTPS, trước hết hãy trỏ mọi tên miền của site tới VPS này." : "Các thao tác điều khiển Nginx của website. Ứng dụng phía sau proxy chạy độc lập.";
   const isBusy = busySites.has(selected) || ["pending", "unknown"].includes(site.status);
   const firstDeployFailed = site.last_action === "create" && site.status === "failed";
+  const canWrite = Boolean(session?.can_write);
   for (const btn of byId("site-actions").querySelectorAll("button")) {
     if (btn.dataset.action === "enable-https") btn.hidden = site.ssl_mode !== "none" || site.status === "stopped";
-    btn.disabled = isBusy || (firstDeployFailed && btn.dataset.action !== "redeploy");
+    btn.disabled = !canWrite || isBusy || (firstDeployFailed && btn.dataset.action !== "redeploy");
   }
   const filesBtn = byId("manage-files-btn");
   if (filesBtn) filesBtn.disabled = isBusy;
@@ -605,11 +644,11 @@ function updateDetails() {
     autoDeployBtn.disabled = !session;
   }
   const editBtn = byId("manage-edit-btn");
-  if (editBtn) editBtn.disabled = isBusy || firstDeployFailed;
+  if (editBtn) editBtn.disabled = !canWrite || isBusy || firstDeployFailed;
   const sslBtn = byId("manage-ssl-btn");
-  if (sslBtn) sslBtn.disabled = isBusy || firstDeployFailed;
+  if (sslBtn) sslBtn.disabled = !canWrite || isBusy || firstDeployFailed;
   const deleteBtn = byId("manage-delete-btn");
-  if (deleteBtn) deleteBtn.disabled = busySites.has(selected) || ["pending", "unknown"].includes(site.status);
+  if (deleteBtn) deleteBtn.disabled = !session?.is_admin || busySites.has(selected) || ["pending", "unknown"].includes(site.status);
   loadSiteSslFact(site);
 }
 
@@ -1200,8 +1239,12 @@ for (const host of document.querySelectorAll(".host-value")) host.textContent = 
     if (backdrop) backdrop.hidden = true;
   }
 
+  const adminOnlyViews = new Set(["apps", "backups", "runtimes", "docker", "tunnel", "cron", "system", "security", "ai-center", "users"]);
   function showView(rawId, { updateHash = true } = {}) {
-    const id = validViews.has(rawId) ? rawId : "overview";
+    let id = validViews.has(rawId) ? rawId : "overview";
+    if (session && !session.is_admin && adminOnlyViews.has(id)) {
+      id = "websites";
+    }
     for (const sec of pages) {
       sec.hidden = sec.id !== id;
     }

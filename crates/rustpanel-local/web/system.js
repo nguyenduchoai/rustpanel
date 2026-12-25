@@ -374,6 +374,7 @@
   });
 
   document.addEventListener("rustpanel-overview-loaded", () => {
+    if (!session?.is_admin) return;
     if (!session) return;
     if (Date.now() - lastOverviewProcFetch < 15000) return;
     lastOverviewProcFetch = Date.now();

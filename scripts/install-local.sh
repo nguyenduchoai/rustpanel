@@ -2,7 +2,7 @@
 # Install the standalone IP dashboard, or upgrade an existing local installation.
 set -euo pipefail
 umask 077
-release=v1.6.0
+release=v1.7.0
 base=$(cd -- "$(dirname -- "$0")" && pwd -P)
 ip= domain= user=admin cert= key= bin_dir= password_stdin=0 generate_password=0 with_backups=0 use_letsencrypt=0
 usage() {

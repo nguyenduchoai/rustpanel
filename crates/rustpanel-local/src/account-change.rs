@@ -48,14 +48,31 @@ pub async fn change(
     let peer = single_header(&headers, "x-real-ip").and_then(|value| value.parse().ok());
     auth.register_attempt(Instant::now(), peer)?;
     let path = auth.account_path.clone();
+    let users_dir = auth.users_dir();
+    let is_super = session.is_super_admin;
+    let username = session.username().to_string();
     let revision = session.revision;
     // Finish the durable change and notification even if the HTTP client disconnects.
     let outcome = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let outcome = rotate(&path, revision, current.as_bytes(), new.as_bytes())?;
-        if matches!(outcome, Rotation::Changed) && sites.record_password_change().is_err() {
-            eprintln!("rustpanel-local: không ghi được thông báo đổi mật khẩu");
-        }
+        let outcome = if is_super {
+            let outcome = rotate(&path, revision, current.as_bytes(), new.as_bytes())?;
+            if matches!(outcome, Rotation::Changed) && sites.record_password_change().is_err() {
+                eprintln!("rustpanel-local: không ghi được thông báo đổi mật khẩu");
+            }
+            outcome
+        } else {
+            let dir = users_dir.ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, "users store missing")
+            })?;
+            users::rotate_sub_user_password(
+                &dir,
+                &username,
+                revision,
+                current.as_bytes(),
+                new.as_bytes(),
+            )?
+        };
         Ok::<_, std::io::Error>(outcome)
     })
     .await
@@ -68,11 +85,15 @@ pub async fn change(
         )),
         Rotation::Stale => Err(ApiError::unauthorized()),
         Rotation::Changed => {
-            auth.state
-                .lock()
-                .map_err(|_| ApiError::internal())?
-                .sessions
-                .retain(|_, s| s.revision != revision);
+            if is_super {
+                auth.state
+                    .lock()
+                    .map_err(|_| ApiError::internal())?
+                    .sessions
+                    .retain(|_, s| !s.is_super_admin || s.revision != revision);
+            } else {
+                auth.revoke_user(session.username());
+            }
             Ok((
                 StatusCode::NO_CONTENT,
                 [(header::SET_COOKIE, session_cookie("", 0)?)],

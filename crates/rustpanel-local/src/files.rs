@@ -1,12 +1,12 @@
 //! Per-site file browser and inline text editor routes.
 
-use crate::{http_error::ApiError, root_rpc, sites::SiteManager};
+use crate::{auth::Session, http_error::ApiError, root_rpc, sites::SiteManager};
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Path, Query, State},
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use mpn_protocol::{
     is_safe_site_relative_dir, is_safe_site_relative_file_path, site_file_permissions,
@@ -130,10 +130,12 @@ pub(crate) fn routes(sites: Arc<SiteManager>, root_socket: String) -> Router {
 }
 
 async fn list_files(
+    Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
     Path(name): Path<String>,
     Query(query): Query<DirQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_site_read(&name)?;
     let dir = query.dir.trim().to_string();
     if !is_safe_site_relative_dir(&dir) {
         return Err(ApiError::new(
@@ -160,10 +162,12 @@ async fn list_files(
 }
 
 async fn read_file(
+    Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
     Path(name): Path<String>,
     Query(query): Query<FileQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_site_read(&name)?;
     let rel_path = query.path.trim().to_string();
     if !is_safe_site_relative_file_path(&rel_path) {
         return Err(ApiError::new(
@@ -186,10 +190,12 @@ async fn read_file(
 }
 
 async fn write_file(
+    Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
     Path(name): Path<String>,
     body: Result<Json<WriteFileRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_site_write(&name)?;
     let Json(req) = body?;
     let rel_path = req.rel_path.trim().to_string();
     if !is_safe_site_relative_file_path(&rel_path) {
@@ -230,10 +236,12 @@ async fn write_file(
 }
 
 async fn delete_file(
+    Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
     Path(name): Path<String>,
     body: Result<Json<DeleteFileRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_site_write(&name)?;
     let Json(req) = body?;
     let rel_path = req.rel_path.trim().to_string();
     if !is_safe_site_relative_file_path(&rel_path) {
@@ -267,10 +275,12 @@ async fn delete_file(
 }
 
 async fn mkdir_dir(
+    Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
     Path(name): Path<String>,
     body: Result<Json<MkdirRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_site_write(&name)?;
     let Json(req) = body?;
     let rel_path = req.rel_path.trim().trim_matches('/').to_string();
     if !is_safe_site_relative_file_path(&rel_path) {
@@ -298,10 +308,12 @@ async fn mkdir_dir(
 }
 
 async fn rename_entry(
+    Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
     Path(name): Path<String>,
     body: Result<Json<RenameRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_site_write(&name)?;
     let Json(req) = body?;
     let from_path = req.from_path.trim().trim_matches('/').to_string();
     let to_path = req.to_path.trim().trim_matches('/').to_string();
@@ -332,10 +344,12 @@ async fn rename_entry(
 }
 
 async fn upload_file(
+    Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
     Path(name): Path<String>,
     body: Result<Json<UploadRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_site_write(&name)?;
     let Json(req) = body?;
     let rel_path = req.rel_path.trim().trim_matches('/').to_string();
     if !is_safe_site_relative_file_path(&rel_path) {
@@ -369,10 +383,12 @@ async fn upload_file(
 }
 
 async fn extract_zip(
+    Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
     Path(name): Path<String>,
     body: Result<Json<ExtractZipRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_site_write(&name)?;
     let Json(req) = body?;
     let rel_path = req.rel_path.trim().trim_matches('/').to_string();
     let dest_dir = req.dest_dir.trim().trim_matches('/').to_string();
@@ -402,10 +418,12 @@ async fn extract_zip(
 }
 
 async fn download_file(
+    Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
     Path(name): Path<String>,
     Query(query): Query<FileQuery>,
 ) -> Result<Response, ApiError> {
+    session.require_site_read(&name)?;
     let rel_path = query.path.trim().trim_matches('/').to_string();
     if !is_safe_site_relative_file_path(&rel_path) {
         return Err(ApiError::new(
@@ -452,10 +470,12 @@ async fn download_file(
 }
 
 async fn compress_zip(
+    Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
     Path(name): Path<String>,
     body: Result<Json<CompressZipRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_site_write(&name)?;
     let Json(req) = body?;
     let archive_path = req.archive_path.trim().trim_matches('/').to_string();
     let source_paths: Vec<String> = req
@@ -494,10 +514,12 @@ async fn compress_zip(
 }
 
 async fn copy_entry(
+    Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
     Path(name): Path<String>,
     body: Result<Json<CopyEntryRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_site_write(&name)?;
     let Json(req) = body?;
     let from_path = req.from_path.trim().trim_matches('/').to_string();
     let to_path = req.to_path.trim().trim_matches('/').to_string();
@@ -527,10 +549,12 @@ async fn copy_entry(
 }
 
 async fn search_files(
+    Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
     Path(name): Path<String>,
     Query(query): Query<SearchQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_site_read(&name)?;
     let q = query.q.trim().to_string();
     if q.is_empty() || q.len() > 80 {
         return Err(ApiError::new(

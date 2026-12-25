@@ -1,12 +1,12 @@
 //! MariaDB and PostgreSQL database management routes.
 
-use crate::{http_error::ApiError, root_rpc};
+use crate::{auth::Session, http_error::ApiError, root_rpc};
 use axum::{
     extract::{rejection::JsonRejection, Path, State},
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use mpn_protocol::{DatabaseEngine, DatabaseOp, RootRequest};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -92,8 +92,11 @@ pub(crate) fn routes(root_socket: String) -> Router {
         .with_state(socket)
 }
 
-async fn overview(State(socket): State<Arc<String>>) -> Result<Json<Value>, ApiError> {
-    let data = root_rpc::call_data(
+async fn overview(
+    Extension(session): Extension<Session>,
+    State(socket): State<Arc<String>>,
+) -> Result<Json<Value>, ApiError> {
+    let mut data = root_rpc::call_data(
         &socket,
         &RootRequest::Database {
             op: DatabaseOp::Overview,
@@ -101,13 +104,24 @@ async fn overview(State(socket): State<Arc<String>>) -> Result<Json<Value>, ApiE
         15,
     )
     .await?;
+    if !session.is_admin() {
+        if let Some(dbs) = data.get_mut("databases").and_then(Value::as_array_mut) {
+            dbs.retain(|db| {
+                let engine = db["engine"].as_str().unwrap_or("");
+                let name = db["name"].as_str().unwrap_or("");
+                session.can_view_db(engine, name)
+            });
+        }
+    }
     Ok(Json(data))
 }
 
 async fn create_database(
+    Extension(session): Extension<Session>,
     State(socket): State<Arc<String>>,
     body: Result<Json<CreateDbRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    session.require_admin()?;
     let Json(req) = body?;
     let password = resolve_password(req.password)?;
     let op = DatabaseOp::CreateDatabase {
@@ -133,9 +147,11 @@ async fn create_database(
 }
 
 async fn delete_database(
+    Extension(session): Extension<Session>,
     State(socket): State<Arc<String>>,
     body: Result<Json<DeleteDbRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_admin()?;
     let Json(req) = body?;
     let drop_user = req
         .drop_user
@@ -156,9 +172,11 @@ async fn delete_database(
 }
 
 async fn reset_password(
+    Extension(session): Extension<Session>,
     State(socket): State<Arc<String>>,
     body: Result<Json<ResetPasswordRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    session.require_admin()?;
     let Json(req) = body?;
     let password = resolve_password(req.password)?;
     let db_name = req
@@ -184,6 +202,7 @@ async fn reset_password(
 }
 
 async fn dump_database(
+    Extension(session): Extension<Session>,
     State(socket): State<Arc<String>>,
     Path((engine_str, db_name)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
@@ -198,6 +217,7 @@ async fn dump_database(
         }
     };
     let db_name = db_name.trim().to_string();
+    session.require_db_write(engine.as_str(), &db_name)?;
     let op = DatabaseOp::DumpDatabase {
         engine,
         db_name: db_name.clone(),
@@ -218,10 +238,12 @@ async fn dump_database(
 }
 
 async fn import_sql(
+    Extension(session): Extension<Session>,
     State(socket): State<Arc<String>>,
     body: Result<Json<ImportSqlRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(req) = body?;
+    session.require_db_write(req.engine.as_str(), req.db_name.trim())?;
     let op = DatabaseOp::ImportSql {
         engine: req.engine,
         db_name: req.db_name.trim().to_string(),

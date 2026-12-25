@@ -1,4 +1,5 @@
 use crate::{
+    auth::Session,
     http_error::ApiError,
     origin::{single_header, ManagementOrigin},
     sites::SiteManager,
@@ -8,8 +9,8 @@ use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
-    routing::{get, options, post},
-    Json, Router,
+    routing::{get, post},
+    Extension, Json, Router,
 };
 use chrono::{DateTime, Utc};
 use mpn_agent::security_triage::redact_sensitive;
@@ -807,17 +808,32 @@ async fn ingest_error(
 }
 
 async fn get_observability(
+    Extension(session): Extension<Session>,
     State(svc): State<Arc<ObservabilityService>>,
 ) -> Result<Json<Value>, ApiError> {
     let site_list = svc.sites.list_configs()?;
     let store = svc.store.lock().map_err(|_| ApiError::internal())?.clone();
     let sites_out: Vec<Value> = site_list
         .iter()
-        .map(|(s, _)| svc.site_obs_entry(&s.name, &s.hostname, &store))
+        .filter(|(s, _)| session.can_view_site(&s.name))
+        .map(|(s, _)| {
+            let mut entry = svc.site_obs_entry(&s.name, &s.hostname, &store);
+            if !session.can_write() {
+                entry["ingest_key"] = Value::String(String::new());
+                entry["snippet_html"] = Value::String(String::new());
+                entry["tunnel_snippet_html"] = Value::Null;
+            }
+            entry
+        })
+        .collect();
+    let issues: Vec<_> = store
+        .issues
+        .into_iter()
+        .filter(|i| session.can_view_site(&i.site))
         .collect();
     Ok(Json(serde_json::json!({
         "sites": sites_out,
-        "issues": store.issues,
+        "issues": issues,
     })))
 }
 
@@ -832,10 +848,12 @@ struct UpdateObsConfigBody {
 }
 
 async fn update_obs_config(
+    Extension(session): Extension<Session>,
     State(svc): State<Arc<ObservabilityService>>,
     body: Result<Json<UpdateObsConfigBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(req) = body?;
+    session.require_site_write(&req.site)?;
     let summary = svc
         .sites
         .list_configs()?
@@ -884,10 +902,12 @@ struct UpdateErrorStatusBody {
 }
 
 async fn update_error_status(
+    Extension(session): Extension<Session>,
     State(svc): State<Arc<ObservabilityService>>,
     body: Result<Json<UpdateErrorStatusBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(req) = body?;
+    session.require_site_write(&req.site)?;
     let updated = {
         let mut store = svc.store.lock().map_err(|_| ApiError::internal())?;
         let Some(issue) = store
@@ -947,6 +967,7 @@ mod tests {
         let svc = ObservabilityService::new(sites.clone(), origin);
 
         let cfg_res = update_obs_config(
+            Extension(Session::test_admin()),
             State(svc.clone()),
             Ok(Json(UpdateObsConfigBody {
                 site: "shop".into(),
@@ -1038,6 +1059,7 @@ mod tests {
 
         // Resolve and re-ingest same error -> automatically reopens & count=2
         let _ = update_error_status(
+            Extension(Session::test_admin()),
             State(svc.clone()),
             Ok(Json(UpdateErrorStatusBody {
                 site: "shop".into(),

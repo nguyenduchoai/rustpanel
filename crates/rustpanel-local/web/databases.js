@@ -46,7 +46,7 @@
         ver.textContent = e.version.split(" ").slice(0, 3).join(" ");
         chip.append(ver);
       }
-      if (!e.installed) {
+      if (!e.installed && session?.is_admin) {
         const instBtn = document.createElement("button");
         instBtn.type = "button";
         instBtn.className = "button primary btn-sm";
@@ -97,7 +97,7 @@
       const wrap = document.createElement("div");
       wrap.className = "heading-actions";
 
-      if (db.engine === "mariadb" || db.engine === "postgres") {
+      if ((db.engine === "mariadb" || db.engine === "postgres") && session?.can_write) {
         const dumpBtn = document.createElement("button");
         dumpBtn.type = "button";
         dumpBtn.className = "button secondary btn-sm";
@@ -121,21 +121,23 @@
         wrap.append(dumpBtn, impBtn);
       }
 
-      const pwBtn = document.createElement("button");
-      pwBtn.type = "button";
-      pwBtn.className = "button secondary btn-sm";
-      pwBtn.textContent = "Đổi mật khẩu";
-      pwBtn.disabled = busy;
-      pwBtn.addEventListener("click", () => handleResetPassword(db));
+      if (session?.is_admin) {
+        const pwBtn = document.createElement("button");
+        pwBtn.type = "button";
+        pwBtn.className = "button secondary btn-sm";
+        pwBtn.textContent = "Đổi mật khẩu";
+        pwBtn.disabled = busy;
+        pwBtn.addEventListener("click", () => handleResetPassword(db));
 
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "button danger btn-sm";
-      delBtn.textContent = "Xoá";
-      delBtn.disabled = busy;
-      delBtn.addEventListener("click", () => handleDelete(db));
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "button danger btn-sm";
+        delBtn.textContent = "Xoá";
+        delBtn.disabled = busy;
+        delBtn.addEventListener("click", () => handleDelete(db));
 
-      wrap.append(pwBtn, delBtn);
+        wrap.append(pwBtn, delBtn);
+      }
       actTd.append(wrap);
       tr.append(engTd, nameTd, sizeTd, ownerTd, actTd);
       tbody.append(tr);
@@ -146,6 +148,10 @@
   async function refreshDatabases() {
     if (!session) return;
     const active = session;
+    const createBtn = byId("db-create-btn");
+    if (createBtn) createBtn.hidden = !session.is_admin;
+    const adminerBtn = byId("db-open-adminer");
+    if (adminerBtn) adminerBtn.hidden = !session.is_admin;
     byId("db-refresh-btn").disabled = true;
     try {
       const data = await request("databases", { active });

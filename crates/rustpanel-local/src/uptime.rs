@@ -1,8 +1,9 @@
-use crate::sites::SiteManager;
+use crate::{auth::Session, http_error::ApiError, sites::SiteManager};
 use axum::{
     extract::State,
+    http::StatusCode,
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use chrono::{DateTime, Utc};
 use mpn_protocol::{local_site, SiteConfig};
@@ -347,12 +348,28 @@ impl UptimeMonitor {
     }
 }
 
-async fn get_uptime(State(mon): State<Arc<UptimeMonitor>>) -> Json<UptimeSnapshot> {
-    Json(mon.snapshot())
+async fn get_uptime(
+    Extension(session): Extension<Session>,
+    State(mon): State<Arc<UptimeMonitor>>,
+) -> Json<UptimeSnapshot> {
+    let mut snap = mon.snapshot();
+    snap.sites.retain(|s| session.can_view_site(&s.site));
+    Json(snap)
 }
 
-async fn check_uptime_now(State(mon): State<Arc<UptimeMonitor>>) -> Json<UptimeSnapshot> {
-    Json(mon.sweep().await)
+async fn check_uptime_now(
+    Extension(session): Extension<Session>,
+    State(mon): State<Arc<UptimeMonitor>>,
+) -> Result<Json<UptimeSnapshot>, ApiError> {
+    if !session.can_write() {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Tài khoản chỉ xem không thể kích hoạt kiểm tra thủ công.",
+        ));
+    }
+    let mut snap = mon.sweep().await;
+    snap.sites.retain(|s| session.can_view_site(&s.site));
+    Ok(Json(snap))
 }
 
 #[cfg(test)]

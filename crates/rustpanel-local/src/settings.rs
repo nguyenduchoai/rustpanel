@@ -141,22 +141,36 @@ struct ReadSelection {
     ids: Vec<Uuid>,
 }
 
-async fn view(State(sites): State<Arc<SiteManager>>) -> Result<Json<Settings>, ApiError> {
+async fn view(
+    Extension(session): Extension<auth::Session>,
+    State(sites): State<Arc<SiteManager>>,
+) -> Result<Json<Settings>, ApiError> {
+    if !session.is_admin() {
+        return Ok(Json(Settings {
+            preferences: Preferences::default(),
+            notifications: Vec::new(),
+            unread: 0,
+        }));
+    }
     Ok(Json(sites.settings()?))
 }
 
 async fn preferences(
+    Extension(session): Extension<auth::Session>,
     State(sites): State<Arc<SiteManager>>,
     body: Result<Json<Preferences>, JsonRejection>,
 ) -> Result<Json<Settings>, ApiError> {
+    session.require_admin()?;
     let Json(preferences) = body?;
     Ok(Json(sites.update_preferences(preferences)?))
 }
 
 async fn mark_read(
+    Extension(session): Extension<auth::Session>,
     State(sites): State<Arc<SiteManager>>,
     body: Result<Json<ReadSelection>, JsonRejection>,
 ) -> Result<Json<Settings>, ApiError> {
+    session.require_admin()?;
     let Json(choices) = body?;
     if choices.ids.len() > HISTORY_LIMIT {
         return Err(ApiError::new(

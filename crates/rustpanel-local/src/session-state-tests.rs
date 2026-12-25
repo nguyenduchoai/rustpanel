@@ -23,7 +23,16 @@ fn brute_force_window_expires_and_revoked_or_expired_sessions_fail() {
         matches!(auth.register_attempt(now, Some(another)), Err(e) if e.status == StatusCode::TOO_MANY_REQUESTS)
     );
     assert!(auth.register_attempt(now + ATTEMPT_WINDOW, None).is_ok());
-    let session = auth.issue(&auth.account().unwrap(), None).unwrap();
+    let acct = auth.account().unwrap();
+    let session = auth
+        .issue(
+            acct.username.clone(),
+            acct.revision(),
+            true,
+            UserAccess::super_admin(),
+            None,
+        )
+        .unwrap();
     let mut headers = HeaderMap::new();
     headers.insert(
         header::COOKIE,
@@ -32,8 +41,15 @@ fn brute_force_window_expires_and_revoked_or_expired_sessions_fail() {
             .unwrap(),
     );
     assert!(auth.get(&headers).is_ok());
+    let acct = auth.account().unwrap();
     let next = auth
-        .issue(&auth.account().unwrap(), Some(&session.id))
+        .issue(
+            acct.username.clone(),
+            acct.revision(),
+            true,
+            UserAccess::super_admin(),
+            Some(&session.id),
+        )
         .unwrap();
     assert!(auth.get(&headers).is_err());
     let cookie = format!("__Host-rustpanel_session={}", next.id);
@@ -61,7 +77,15 @@ fn pending_old_login_and_old_cookies_stay_revoked_after_observing_cli_reset() {
     let initial = std::fs::read(&path).unwrap();
     let verified = Account::load(&path).unwrap();
     let auth = Auth::new(Account::load(&path).unwrap());
-    let session = auth.issue(&verified, None).unwrap();
+    let session = auth
+        .issue(
+            verified.username.clone(),
+            verified.revision(),
+            true,
+            UserAccess::super_admin(),
+            None,
+        )
+        .unwrap();
     let mut headers = HeaderMap::new();
     headers.insert(
         header::COOKIE,
@@ -70,7 +94,18 @@ fn pending_old_login_and_old_cookies_stay_revoked_after_observing_cli_reset() {
             .unwrap(),
     );
     set_password(&path, "admin", b"replacement test passphrase".as_slice()).unwrap();
-    assert!(matches!(auth.issue(&verified, None), Err(e) if e.status == StatusCode::UNAUTHORIZED));
+    assert!(
+        matches!(
+            auth.issue(
+                verified.username.clone(),
+                verified.revision(),
+                true,
+                UserAccess::super_admin(),
+                None
+            ),
+            Err(e) if e.status == StatusCode::UNAUTHORIZED
+        )
+    );
     assert!(matches!(auth.get(&headers), Err(e) if e.status == StatusCode::UNAUTHORIZED));
     std::fs::write(&path, initial).unwrap();
     assert!(matches!(auth.get(&headers), Err(e) if e.status == StatusCode::UNAUTHORIZED));

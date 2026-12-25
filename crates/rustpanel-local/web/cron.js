@@ -198,6 +198,7 @@
   });
 
   document.addEventListener("rustpanel-overview-loaded", () => {
+    if (!session?.is_admin) return;
     if (!initialLoaded) {
       initialLoaded = true;
       refreshCron();

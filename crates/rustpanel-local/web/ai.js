@@ -747,6 +747,7 @@
   });
 
   document.addEventListener("rustpanel-overview-loaded", () => {
+    if (!session?.is_admin) return;
     renderMcpSnippet();
     if (!initialLoaded) {
       initialLoaded = true;

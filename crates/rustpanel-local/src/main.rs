@@ -26,6 +26,7 @@ mod sites;
 mod system;
 mod tunnel;
 mod uptime;
+mod users;
 
 #[cfg(test)]
 #[path = "server-tests.rs"]

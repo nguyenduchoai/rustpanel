@@ -492,6 +492,7 @@
   byId("docker-refresh-btn").addEventListener("click", refreshDocker);
 
   document.addEventListener("rustpanel-overview-loaded", () => {
+    if (!session?.is_admin) return;
     if (!initialLoaded && session) {
       initialLoaded = true;
       refreshDocker();
