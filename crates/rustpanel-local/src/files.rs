@@ -192,6 +192,7 @@ async fn read_file(
 async fn write_file(
     Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
+    headers: axum::http::HeaderMap,
     Path(name): Path<String>,
     body: Result<Json<WriteFileRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
@@ -227,6 +228,16 @@ async fn write_file(
         30,
     )
     .await?;
+    crate::audit::record(
+        state.sites.state_dir(),
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "file_write",
+        &format!("{name}/{rel_path}"),
+        &crate::audit::client_ip(&headers),
+        true,
+        "Lưu tệp",
+    );
     Ok(Json(json!({
         "ok": true,
         "message": reply.message,
@@ -238,6 +249,7 @@ async fn write_file(
 async fn delete_file(
     Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
+    headers: axum::http::HeaderMap,
     Path(name): Path<String>,
     body: Result<Json<DeleteFileRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
@@ -267,6 +279,16 @@ async fn delete_file(
         20,
     )
     .await?;
+    crate::audit::record(
+        state.sites.state_dir(),
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "file_delete",
+        &format!("{name}/{rel_path}"),
+        &crate::audit::client_ip(&headers),
+        true,
+        "Xoá tệp",
+    );
     Ok(Json(json!({
         "ok": true,
         "message": reply.message,
@@ -346,6 +368,7 @@ async fn rename_entry(
 async fn upload_file(
     Extension(session): Extension<Session>,
     State(state): State<Arc<FilesState>>,
+    headers: axum::http::HeaderMap,
     Path(name): Path<String>,
     body: Result<Json<UploadRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
@@ -374,6 +397,16 @@ async fn upload_file(
         60,
     )
     .await?;
+    crate::audit::record(
+        state.sites.state_dir(),
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "file_upload",
+        &format!("{name}/{rel_path}"),
+        &crate::audit::client_ip(&headers),
+        true,
+        "Tải lên tệp",
+    );
     Ok(Json(json!({
         "ok": true,
         "message": reply.message,

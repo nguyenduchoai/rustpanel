@@ -952,6 +952,7 @@ async fn execute_tool(
                     started_at,
                     finished_at: Some(finished_at),
                     duration_ms: Some(duration_ms),
+                    build_log: None,
                 },
             );
             audit_mcp(data_dir, "tier1", name, site_name, &res);

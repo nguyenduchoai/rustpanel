@@ -19,7 +19,7 @@ use std::process::Command;
 #[path = "executor/python-venv.rs"]
 mod python_venv;
 #[path = "executor/staged-deploy.rs"]
-mod staged_deploy;
+pub(crate) mod staged_deploy;
 #[path = "executor/staged-journal.rs"]
 pub(crate) mod staged_journal;
 #[path = "executor/candidate-probe.rs"]
@@ -621,11 +621,37 @@ pub(crate) fn execute_site_plan(
     execute_site_steps(plan, dotenv, preserve_git_worktree, None)
 }
 
+enum StagedTarget<'a> {
+    New(&'a mut crate::release_source::PreparedSource),
+    Rollback {
+        site_root: &'a Path,
+        target: &'a Path,
+    },
+}
+
+impl StagedTarget<'_> {
+    fn root(&self) -> &str {
+        match self {
+            Self::New(source) => source.root(),
+            Self::Rollback { target, .. } => target.to_str().unwrap_or(""),
+        }
+    }
+
+    fn commit(&mut self) -> Result<(), String> {
+        match self {
+            Self::New(source) => source.commit(),
+            Self::Rollback { site_root, target } => {
+                crate::release_source::publish(site_root, target)
+            }
+        }
+    }
+}
+
 fn execute_site_steps(
     plan: &ExecutionPlan,
     dotenv: Option<(&SiteConfig, &str, Option<&str>)>,
     preserve_git_worktree: bool,
-    staged: Option<(&mut crate::release_source::PreparedSource, &str, Option<u16>)>,
+    staged: Option<(StagedTarget<'_>, &str, Option<u16>)>,
 ) -> Result<Vec<String>, String> {
     let mut logs = Vec::new();
     let mut snapshot = TransactionalFileSnapshot::new();

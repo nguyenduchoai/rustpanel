@@ -28,6 +28,7 @@
     gitea_webhook: "Gitea Webhook",
     generic_webhook: "Generic Webhook",
     git_poll: "Git Auto-Poll",
+    rollback: "Rollback",
     mcp: "MCP",
     ai: "AI Ops",
   };
@@ -70,7 +71,105 @@
 
   function switchTab(tab) {
     activeTab = tab;
-    for (const btn of tabButtons) {
+    async function openBuildLogDialog(rec) {
+    const dlg = byId("deploy-log-dialog");
+    const pre = byId("deploy-log-content");
+    const meta = byId("deploy-log-meta");
+    const aiBtn = byId("deploy-log-ai");
+    if (!dlg || !pre || !session) return;
+    const active = session;
+    byId("deploy-log-title").textContent = "Build Log · " + rec.site;
+    meta.textContent = `${triggerLabels[rec.trigger] || rec.trigger} · nhánh ${rec.branch || "main"}${rec.commit_sha ? " @ " + rec.commit_sha.slice(0, 7) : ""}`;
+    pre.textContent = "Đang tải nhật ký triển khai…";
+    if (aiBtn) {
+      aiBtn.hidden = !(session.is_admin && rec.status === "failed");
+      aiBtn.onclick = () => {
+        dlg.close();
+        window.rustpanelAskAi?.(`Lượt deploy website "${rec.site}" bị lỗi. Dưới đây là tóm tắt: "${rec.summary}". Hãy giúp chẩn đoán nguyên nhân.`);
+      };
+    }
+    dlg.showModal();
+    try {
+      const data = await request("deployments/" + encodeURIComponent(rec.id) + "/log", { active });
+      if (session !== active) return;
+      pre.textContent = data.build_log || (data.summary ? "Tóm tắt: " + data.summary + "\n(Chưa có log chi tiết từ root helper.)" : "Chưa có log chi tiết cho lượt triển khai này.");
+    } catch (err) {
+      if (session === active) pre.textContent = "Không tải được Build Log: " + err.message;
+    }
+  }
+
+  byId("deploy-log-copy")?.addEventListener("click", () => {
+    const text = byId("deploy-log-content")?.textContent || "";
+    if (text) copyText(text, "Build Log");
+  });
+
+  async function openRollbackDialog(siteName) {
+    const dlg = byId("deploy-rollback-dialog");
+    const listEl = byId("deploy-rollback-list");
+    if (!dlg || !listEl || !session) return;
+    const active = session;
+    byId("deploy-rollback-title").textContent = "Rollback · " + siteName;
+    notice("deploy-rollback-notice");
+    listEl.replaceChildren(el("p", "hint", "Đang tải danh sách bản phát hành đã lưu…"));
+    dlg.showModal();
+    try {
+      const data = await request("deployments/releases/" + encodeURIComponent(siteName), { active });
+      if (session !== active) return;
+      const releases = Array.isArray(data.releases) ? data.releases : [];
+      listEl.replaceChildren();
+      if (!releases.length) {
+        listEl.append(el("p", "muted", "Chưa có bản phát hành cũ nào được lưu trong .rustpanel-releases/. Hãy deploy từ Git ít nhất 1 lần."));
+        return;
+      }
+      for (const r of releases) {
+        const row = el("div", "release-row");
+        const info = el("div", "form-stack");
+        const top = el("div", "heading-actions");
+        top.append(el("strong", "mono", r.generation.slice(0, 8)));
+        if (r.commit_sha) top.append(el("span", "commit-chip", r.commit_sha));
+        if (r.active) {
+          const b = el("span", "state", "Đang chạy");
+          b.dataset.tone = "good";
+          top.append(b);
+        }
+        info.append(top);
+        const dt = r.created_at_epoch ? formatDate(new Date(r.created_at_epoch * 1000).toISOString()) : "—";
+        info.append(el("span", "muted mono", dt));
+        row.append(info);
+        if (!r.active && session.can_write) {
+          const restoreBtn = el("button", "button primary btn-sm", "Khôi phục bản này");
+          restoreBtn.type = "button";
+          restoreBtn.addEventListener("click", async () => {
+            if (!confirm(`Rollback website "${siteName}" về bản ${r.generation.slice(0, 8)}? Thao tác không rebuild và chuyển symlink ngay khi kiểm tra sẵn sàng.`)) return;
+            restoreBtn.disabled = true;
+            notice("deploy-rollback-notice", "Đang khôi phục bản phát hành…");
+            try {
+              const res = await request("deployments/rollback", {
+                active,
+                body: { site: siteName, generation: r.generation },
+              });
+              if (session !== active) return;
+              msg(res.message || "Rollback thành công.");
+              dlg.close();
+              await refreshDeployments();
+            } catch (err) {
+              if (session === active) notice("deploy-rollback-notice", err.message, true);
+              restoreBtn.disabled = false;
+            }
+          });
+          row.append(restoreBtn);
+        }
+        listEl.append(row);
+      }
+    } catch (err) {
+      if (session === active) {
+        listEl.replaceChildren();
+        notice("deploy-rollback-notice", err.message, true);
+      }
+    }
+  }
+
+  for (const btn of tabButtons) {
       const active = btn.dataset.deployTab === tab;
       btn.className = active ? "button primary btn-sm" : "button secondary btn-sm";
       btn.setAttribute("aria-selected", String(active));
@@ -241,6 +340,11 @@
       deployBtn.disabled = busy;
       deployBtn.addEventListener("click", () => triggerDeploy(s.name));
 
+      const rollbackBtn = el("button", "button secondary btn-sm", "Rollback");
+      rollbackBtn.type = "button";
+      rollbackBtn.disabled = busy;
+      rollbackBtn.addEventListener("click", () => openRollbackDialog(s.name));
+
       const keyBox = el("div", "deploy-key-box");
       keyBox.hidden = true;
       const keyBtn = el("button", "button secondary btn-sm", "SSH Deploy Key");
@@ -254,7 +358,7 @@
         await loadDeployKeyInto(s.name, keyBox, false, false);
       });
 
-      actions.append(saveBtn, rotateBtn, keyBtn, deployBtn);
+      actions.append(saveBtn, rotateBtn, keyBtn, rollbackBtn, deployBtn);
       card.append(actions, keyBox);
       sitesList.append(card);
     }
@@ -353,7 +457,11 @@
 
       const actTd = document.createElement("td");
       const wrap = el("div", "heading-actions");
-      const logBtn = el("button", "button secondary btn-sm", "Xem log");
+      const buildLogBtn = el("button", "button secondary btn-sm", "Build Log");
+      buildLogBtn.type = "button";
+      buildLogBtn.addEventListener("click", () => openBuildLogDialog(rec));
+      wrap.append(buildLogBtn);
+      const logBtn = el("button", "button secondary btn-sm", "Runtime Log");
       logBtn.type = "button";
       logBtn.addEventListener("click", () => window.rustpanelOpenSiteLogs?.(rec.site));
       wrap.append(logBtn);
@@ -514,6 +622,104 @@
       pollTimer = setTimeout(() => {
         if (visible && session && !document.hidden) refreshDeployments();
       }, 5000);
+    }
+  }
+
+  async function openBuildLogDialog(rec) {
+    const dlg = byId("deploy-log-dialog");
+    const pre = byId("deploy-log-content");
+    const meta = byId("deploy-log-meta");
+    const aiBtn = byId("deploy-log-ai");
+    if (!dlg || !pre || !session) return;
+    const active = session;
+    byId("deploy-log-title").textContent = "Build Log · " + rec.site;
+    meta.textContent = `${triggerLabels[rec.trigger] || rec.trigger} · nhánh ${rec.branch || "main"}${rec.commit_sha ? " @ " + rec.commit_sha.slice(0, 7) : ""}`;
+    pre.textContent = "Đang tải nhật ký triển khai…";
+    if (aiBtn) {
+      aiBtn.hidden = !(session.is_admin && rec.status === "failed");
+      aiBtn.onclick = () => {
+        dlg.close();
+        window.rustpanelAskAi?.(`Lượt deploy website "${rec.site}" bị lỗi. Dưới đây là tóm tắt: "${rec.summary}". Hãy giúp chẩn đoán nguyên nhân.`);
+      };
+    }
+    dlg.showModal();
+    try {
+      const data = await request("deployments/" + encodeURIComponent(rec.id) + "/log", { active });
+      if (session !== active) return;
+      pre.textContent = data.build_log || (data.summary ? "Tóm tắt: " + data.summary + "\n(Chưa có log chi tiết từ root helper.)" : "Chưa có log chi tiết cho lượt triển khai này.");
+    } catch (err) {
+      if (session === active) pre.textContent = "Không tải được Build Log: " + err.message;
+    }
+  }
+
+  byId("deploy-log-copy")?.addEventListener("click", () => {
+    const text = byId("deploy-log-content")?.textContent || "";
+    if (text) copyText(text, "Build Log");
+  });
+
+  async function openRollbackDialog(siteName) {
+    const dlg = byId("deploy-rollback-dialog");
+    const listEl = byId("deploy-rollback-list");
+    if (!dlg || !listEl || !session) return;
+    const active = session;
+    byId("deploy-rollback-title").textContent = "Rollback · " + siteName;
+    notice("deploy-rollback-notice");
+    listEl.replaceChildren(el("p", "hint", "Đang tải danh sách bản phát hành đã lưu…"));
+    dlg.showModal();
+    try {
+      const data = await request("deployments/releases/" + encodeURIComponent(siteName), { active });
+      if (session !== active) return;
+      const releases = Array.isArray(data.releases) ? data.releases : [];
+      listEl.replaceChildren();
+      if (!releases.length) {
+        listEl.append(el("p", "muted", "Chưa có bản phát hành cũ nào được lưu trong .rustpanel-releases/. Hãy deploy từ Git ít nhất 1 lần."));
+        return;
+      }
+      for (const r of releases) {
+        const row = el("div", "release-row");
+        const info = el("div", "form-stack");
+        const top = el("div", "heading-actions");
+        top.append(el("strong", "mono", r.generation.slice(0, 8)));
+        if (r.commit_sha) top.append(el("span", "commit-chip", r.commit_sha));
+        if (r.active) {
+          const b = el("span", "state", "Đang chạy");
+          b.dataset.tone = "good";
+          top.append(b);
+        }
+        info.append(top);
+        const dt = r.created_at_epoch ? formatDate(new Date(r.created_at_epoch * 1000).toISOString()) : "—";
+        info.append(el("span", "muted mono", dt));
+        row.append(info);
+        if (!r.active && session.can_write) {
+          const restoreBtn = el("button", "button primary btn-sm", "Khôi phục bản này");
+          restoreBtn.type = "button";
+          restoreBtn.addEventListener("click", async () => {
+            if (!confirm(`Rollback website "${siteName}" về bản ${r.generation.slice(0, 8)}? Thao tác không rebuild và chuyển symlink ngay khi kiểm tra sẵn sàng.`)) return;
+            restoreBtn.disabled = true;
+            notice("deploy-rollback-notice", "Đang khôi phục bản phát hành…");
+            try {
+              const res = await request("deployments/rollback", {
+                active,
+                body: { site: siteName, generation: r.generation },
+              });
+              if (session !== active) return;
+              msg(res.message || "Rollback thành công.");
+              dlg.close();
+              await refreshDeployments();
+            } catch (err) {
+              if (session === active) notice("deploy-rollback-notice", err.message, true);
+              restoreBtn.disabled = false;
+            }
+          });
+          row.append(restoreBtn);
+        }
+        listEl.append(row);
+      }
+    } catch (err) {
+      if (session === active) {
+        listEl.replaceChildren();
+        notice("deploy-rollback-notice", err.message, true);
+      }
     }
   }
 

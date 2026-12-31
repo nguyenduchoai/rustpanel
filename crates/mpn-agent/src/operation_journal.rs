@@ -58,6 +58,54 @@ pub(crate) fn query(dir: &Path, id: Uuid, helper_busy: bool) -> RootResponse {
     }
 }
 
+pub(crate) fn query_logs(dir: &Path, id: Uuid) -> RootResponse {
+    const MAX_LINES: usize = 200;
+    const MAX_BYTES: usize = 16 * 1024;
+    let data = match read(&dir.join(id.to_string())) {
+        Ok(None) => json!({"found": false, "logs": []}),
+        Ok(Some(Receipt {
+            result: Some(r), ..
+        })) => {
+            let msg = crate::security_triage::redact_sensitive(&r.message);
+            let mut lines: Vec<String> = r
+                .logs
+                .iter()
+                .rev()
+                .take(MAX_LINES)
+                .map(|l| crate::security_triage::redact_sensitive(l))
+                .collect();
+            lines.reverse();
+            let mut total = 0usize;
+            let mut kept = Vec::new();
+            for line in lines.into_iter().rev() {
+                if total + line.len() + 1 > MAX_BYTES && !kept.is_empty() {
+                    break;
+                }
+                total += line.len() + 1;
+                kept.push(line);
+            }
+            kept.reverse();
+            json!({
+                "found": true,
+                "ok": r.ok,
+                "message": msg,
+                "logs": kept,
+            })
+        }
+        Ok(Some(Receipt { closed: true, .. })) => {
+            json!({"found": false, "status": "closed", "logs": []})
+        }
+        Ok(Some(_)) => {
+            json!({"found": false, "status": "in_progress", "logs": []})
+        }
+        Err(e) => return RootResponse::err(e),
+    };
+    RootResponse {
+        data: Some(data),
+        ..RootResponse::ok("Operation logs")
+    }
+}
+
 pub(crate) fn close(dir: &Path, id: Uuid) -> RootResponse {
     let current = query(dir, id, false);
     if !current.ok

@@ -10,9 +10,10 @@ use std::{
 
 mod layout;
 mod shared_files;
-pub(crate) use layout::{backing_root, purge, recover_published};
-use layout::{initialize, is_generation, make_workspace, store};
+pub(crate) use layout::{backing_root, is_generation, publish, purge, recover_published, store};
+use layout::{initialize, make_workspace};
 pub(crate) use shared_files::{file_location, release_file_location};
+use serde::Serialize;
 const WORKER: &str = include_str!("release_source/checkout.py");
 
 fn err(e: std::io::Error) -> String {
@@ -262,6 +263,124 @@ pub(crate) fn discard(site: &str, generation: &str) -> Result<(), String> {
     }
     worker(&owner, &dest, &["discard"])?;
     fs::remove_dir(&dest).map_err(err)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ReleaseInfo {
+    pub generation: String,
+    pub active: bool,
+    pub created_at_epoch: i64,
+    pub commit_sha: Option<String>,
+}
+
+fn read_git_head_short(dir: &Path) -> Option<String> {
+    let git_dir = dir.join(".git");
+    let head_raw = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head_raw.trim();
+    let sha = if let Some(rel_ref) = head.strip_prefix("ref:").map(str::trim) {
+        if rel_ref.contains("..") || rel_ref.starts_with('/') {
+            return None;
+        }
+        let ref_path = git_dir.join(rel_ref);
+        fs::read_to_string(ref_path)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .or_else(|| {
+                let packed = fs::read_to_string(git_dir.join("packed-refs")).ok()?;
+                packed.lines().find_map(|line| {
+                    let line = line.trim();
+                    if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+                        return None;
+                    }
+                    let mut parts = line.split_whitespace();
+                    let hash = parts.next()?;
+                    let name = parts.next()?;
+                    (name == rel_ref).then(|| hash.to_string())
+                })
+            })?
+    } else {
+        head.to_string()
+    };
+    if sha.len() >= 7 && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(sha[..sha.len().min(7)].to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+pub(crate) fn list_releases(site: &SiteConfig) -> Result<Vec<ReleaseInfo>, String> {
+    let root = Path::new(&site.root_dir);
+    let dir = store(root)?;
+    if !dir.try_exists().map_err(err)? {
+        return Ok(Vec::new());
+    }
+    let active = backing_root(root)?;
+    let mut releases = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(err)? {
+        let entry = entry.map_err(err)?;
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let is_active = path == active;
+        if !(is_generation(name) || (name == "original" && is_active)) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        let created_at_epoch = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let commit_sha = read_git_head_short(&path);
+        releases.push(ReleaseInfo {
+            generation: name.to_string(),
+            active: is_active,
+            created_at_epoch,
+            commit_sha,
+        });
+    }
+    releases.sort_by(|a, b| {
+        b.active
+            .cmp(&a.active)
+            .then_with(|| b.created_at_epoch.cmp(&a.created_at_epoch))
+    });
+    Ok(releases)
+}
+
+pub(crate) fn verify_existing_generation(
+    site: &SiteConfig,
+    generation: &str,
+) -> Result<(PathBuf, Option<String>), String> {
+    if !is_generation(generation) {
+        return Err("Mã bản phát hành (generation) không hợp lệ.".into());
+    }
+    let root = Path::new(&site.root_dir);
+    let active = backing_root(root)?;
+    let target = store(root)?.join(generation);
+    if !target.try_exists().map_err(err)? {
+        return Err("Không tìm thấy bản phát hành đã chọn trên máy chủ.".into());
+    }
+    if target == active {
+        return Err("Bản phát hành này đang chạy rồi.".into());
+    }
+    let target_meta = fs::symlink_metadata(&target).map_err(err)?;
+    let active_meta = fs::symlink_metadata(&active).map_err(err)?;
+    if !target_meta.is_dir() || target_meta.uid() != active_meta.uid() {
+        return Err("Từ chối rollback sang thư mục không hợp lệ.".into());
+    }
+    let previous = active
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|name| is_generation(name))
+        .map(ToOwned::to_owned);
+    Ok((target, previous))
 }
 
 #[cfg(test)]

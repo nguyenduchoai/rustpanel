@@ -201,6 +201,96 @@ pub fn dispatch(req: RootRequest, exec_lock: &Mutex<()>) -> RootResponse {
                 lock.is_err(),
             )
         }
+        RootRequest::QueryOperationLogs { operation_id } => {
+            if !is_real_system_execution() {
+                return RootResponse {
+                    ok: true,
+                    message: "OK".into(),
+                    logs: vec![],
+                    data: Some(serde_json::json!({"found": false, "logs": []})),
+                };
+            }
+            crate::operation_journal::query_logs(
+                Path::new("/var/lib/mpn/operation-receipts"),
+                operation_id,
+            )
+        }
+        RootRequest::ListSiteReleases { site, owner_id } => {
+            if let Err(e) = site.validate() {
+                return RootResponse::err(format!("SiteConfig bị từ chối: {e}"));
+            }
+            if let Err(e) =
+                crate::local_ownership::authorize(&site, owner_id.map(|id| (id, false)), false)
+            {
+                return RootResponse::err(e);
+            }
+            if !is_real_system_execution() {
+                return RootResponse {
+                    ok: true,
+                    message: "OK".into(),
+                    logs: vec![],
+                    data: Some(serde_json::json!({"releases": []})),
+                };
+            }
+            if let Err(e) = crate::site_binding::authorize(&site, false) {
+                return RootResponse::err(e);
+            }
+            match crate::release_source::list_releases(&site) {
+                Ok(releases) => RootResponse {
+                    ok: true,
+                    message: "OK".into(),
+                    logs: vec![],
+                    data: Some(serde_json::json!({"releases": releases})),
+                },
+                Err(e) => RootResponse::err(e),
+            }
+        }
+        RootRequest::RollbackSiteRelease {
+            site,
+            generation,
+            owner_id,
+        } => {
+            if !is_real_system_execution() {
+                return RootResponse::err("Live root helper required");
+            }
+            if let Err(e) = site.validate() {
+                return RootResponse::err(format!("SiteConfig bị từ chối: {e}"));
+            }
+            if !crate::release_source::is_generation(&generation) {
+                return RootResponse::err("Mã bản phát hành không hợp lệ.");
+            }
+            if let Err(e) =
+                crate::local_ownership::authorize(&site, owner_id.map(|id| (id, false)), false)
+            {
+                return RootResponse::err(e);
+            }
+            let _guard = exec_lock.lock().unwrap_or_else(|p| p.into_inner());
+            if let Err(e) = crate::site_binding::authorize(&site, false) {
+                return RootResponse::err(e);
+            }
+            match crate::executor::staged_deploy::rollback(&site, &generation) {
+                Ok(logs) => {
+                    let redacted: Vec<String> = logs
+                        .iter()
+                        .map(|l| crate::security_triage::redact_sensitive(l))
+                        .collect();
+                    RootResponse {
+                        ok: true,
+                        message: format!(
+                            "Đã khôi phục website {} về bản phát hành {}.",
+                            site.name,
+                            &generation[..generation.len().min(8)]
+                        ),
+                        logs: redacted,
+                        data: Some(serde_json::json!({
+                            "site": site.name,
+                            "generation": generation,
+                        })),
+                    }
+                }
+                Err(e) => RootResponse::err(crate::security_triage::redact_sensitive(&e)),
+            }
+        }
         RootRequest::SiteOperation { operation_id, command }
         | RootRequest::StagedGitOperation { operation_id, command }
         | RootRequest::PrivateEnvironmentOperation { operation_id, command } => {

@@ -2,7 +2,7 @@
 //! and durable application data is attached after the build, before readiness checks.
 use super::{
     build_site_plan_with_import, candidate_probe, execute_site_steps, execute_step, native_handoff,
-    staged_journal, TransactionalFileSnapshot,
+    staged_journal, StagedTarget, TransactionalFileSnapshot,
 };
 use crate::{release_source::PreparedSource, web_rollout::readiness};
 use mpn_protocol::{IsolationEngine, PlanStep, SiteConfig};
@@ -97,7 +97,7 @@ pub(super) fn deploy(
             &plan,
             None,
             true,
-            Some((&mut source, &health, native_port)),
+            Some((StagedTarget::New(&mut source), &health, native_port)),
         )?);
         if let Err(e) = native_handoff::finish(&id) {
             eprintln!(
@@ -142,4 +142,99 @@ pub(super) fn deploy(
         }
     }
     result
+}
+
+pub(crate) fn rollback(site: &SiteConfig, generation: &str) -> Result<Vec<String>, String> {
+    let (target, previous) = crate::release_source::verify_existing_generation(site, generation)?;
+    let mut staged = site.clone();
+    let target_str = target.to_str().ok_or("Đường dẫn release không hợp lệ.")?;
+    staged.root_dir = target_str.to_owned();
+    if let Some(vhost) = staged.custom_vhost.as_mut() {
+        *vhost = vhost.replace(&site.root_dir, &staged.root_dir);
+    }
+    let mut plan = build_site_plan_with_import(&staged, false).map_err(|e| e.to_string())?;
+    let health = readiness::path(site, &target)?;
+    if staged.isolation == IsolationEngine::NativeSystemd {
+        candidate_probe::verify(&staged, generation, &health)?;
+    }
+    plan.steps.retain(|step| {
+        !is_build(step)
+            && !matches!(
+                step,
+                PlanStep::SyncGitCodebase { .. } | PlanStep::EnsureSystemUser { .. }
+            )
+            && !matches!(step, PlanStep::EnsureDirectory { path, .. } if path == &staged.root_dir)
+    });
+    let workers = crate::web_rollout::drain::workers()?;
+    let vhost_path = format!("/etc/nginx/conf.d/{}.conf", site.name);
+    for step in &mut plan.steps {
+        if let PlanStep::WriteConfigFile { path, content, .. } = step {
+            if *path == vhost_path {
+                *content = crate::runtime::nginx::render_release_vhost(
+                    &staged,
+                    None,
+                    Some(generation),
+                    false,
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    staged_journal::begin(site, &plan, generation)?;
+    let native_port = if site.isolation == IsolationEngine::NativeSystemd {
+        site.runtime.internal_port()
+    } else {
+        None
+    };
+    if native_port.is_some() {
+        native_handoff::protect(site, generation)?;
+    }
+    staged_journal::activating(site)?;
+    let site_root = Path::new(&site.root_dir);
+    let result = execute_site_steps(
+        &plan,
+        None,
+        true,
+        Some((
+            StagedTarget::Rollback {
+                site_root,
+                target: &target,
+            },
+            &health,
+            native_port,
+        )),
+    );
+    match result {
+        Ok(logs) => {
+            if let Err(e) = native_handoff::finish(generation) {
+                eprintln!(
+                    "Site {} rolled back; previous service cleanup deferred: {e}",
+                    site.name
+                );
+            }
+            if let Err(e) =
+                staged_journal::retain_previous(site, generation, previous.as_deref(), workers)
+            {
+                eprintln!(
+                    "Site {} rolled back; retaining older checkout for inspection: {e}",
+                    site.name
+                );
+            }
+            if let Err(e) = staged_journal::clear(site) {
+                eprintln!(
+                    "Verified rollback for {}; journal cleanup deferred: {e}",
+                    site.name
+                );
+            }
+            Ok(logs)
+        }
+        Err(err) => {
+            if let Err(recovery) = staged_journal::recover(site) {
+                return Err(format!(
+                    "{err}. Previous release recovery pending: {recovery}"
+                ));
+            }
+            Err(format!("{err}. Previous release restored."))
+        }
+    }
 }

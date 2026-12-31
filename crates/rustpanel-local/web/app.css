@@ -591,3 +591,10 @@ input[type="checkbox"] { width: 16px; height: 16px; flex: none; accent-color: va
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+.totp-secret-box { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--surface-soft); display: grid; gap: 8px; }
+.recovery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; }
+.recovery-grid code { text-align: center; padding: 6px 8px; font-weight: 600; }
+.release-list { display: grid; gap: 8px; }
+.release-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); }
+.wide-dialog { width: min(820px, calc(100vw - 24px)); }
+#audit-log-panel { margin-top: 16px; }

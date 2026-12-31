@@ -1,7 +1,9 @@
 use crate::{
+    audit,
     auth::Session,
     http_error::ApiError,
     origin::{single_header, ManagementOrigin},
+    rate_limit::RateLimiter,
     sites::{SiteManager, SiteSummary},
 };
 use axum::{
@@ -34,6 +36,8 @@ const DEPLOYMENTS_FILE: &str = "deployments.json";
 const MAX_DEPLOY_HISTORY: usize = 200;
 const ALLOWED_POLL_INTERVALS: [u64; 5] = [0, 60, 300, 900, 1800];
 const MAX_RUNNING_AGE_SECS: i64 = 20 * 60;
+const WEBHOOK_IP_SITE_LIMIT: u32 = 20;
+const MAX_BUILD_LOG_BYTES: usize = 12 * 1024;
 
 fn default_true() -> bool {
     true
@@ -74,6 +78,7 @@ pub(crate) enum DeployTrigger {
     GiteaWebhook,
     GenericWebhook,
     GitPoll,
+    Rollback,
     Mcp,
     Ai,
 }
@@ -87,6 +92,7 @@ impl DeployTrigger {
             Self::GiteaWebhook => "Gitea Webhook",
             Self::GenericWebhook => "Generic Webhook",
             Self::GitPoll => "Git Auto-Poll",
+            Self::Rollback => "Rollback",
             Self::Mcp => "MCP",
             Self::Ai => "AI Ops",
         }
@@ -124,6 +130,8 @@ pub(crate) struct DeploymentRecord {
     pub finished_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_log: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -149,6 +157,7 @@ pub(crate) struct DeployService {
     data_dir: PathBuf,
     state: Mutex<DeployStoreState>,
     pending_coalesce: Mutex<BTreeMap<String, PendingDeploy>>,
+    webhook_limiter: RateLimiter,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -434,6 +443,7 @@ impl DeployService {
             data_dir,
             state: Mutex::new(initial),
             pending_coalesce: Mutex::new(BTreeMap::new()),
+            webhook_limiter: RateLimiter::new(2048),
         })
     }
 
@@ -442,6 +452,12 @@ impl DeployService {
             .route("/panel/api/deployments", get(list_deployments))
             .route("/panel/api/deployments/config", post(update_deploy_config))
             .route("/panel/api/deployments/trigger", post(manual_trigger_deploy))
+            .route("/panel/api/deployments/rollback", post(rollback_site_release))
+            .route("/panel/api/deployments/{id}/log", get(get_deployment_log))
+            .route(
+                "/panel/api/deployments/releases/{site}",
+                get(list_site_releases),
+            )
             .route(
                 "/panel/api/deployments/deploy-key/{site}",
                 get(get_deploy_key).post(generate_deploy_key),
@@ -535,7 +551,69 @@ impl DeployService {
             status_label,
             finalized.summary
         ));
+        if let Some(op_id) = finalized.operation_id {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let svc = self.clone();
+                let rec_id = finalized.id;
+                handle.spawn(async move {
+                    let _ = svc.capture_operation_log(rec_id, op_id).await;
+                });
+            }
+        }
         Some((finalized, notify_on_deploy))
+    }
+
+    async fn capture_operation_log(&self, rec_id: Uuid, op_id: Uuid) -> Option<String> {
+        let data = crate::root_rpc::call_data(
+            &self.root_socket,
+            &mpn_protocol::RootRequest::QueryOperationLogs {
+                operation_id: op_id,
+            },
+            5,
+        )
+        .await
+        .ok()?;
+        if data.get("found").and_then(Value::as_bool) != Some(true) {
+            return None;
+        }
+        let mut text = String::new();
+        if let Some(lines) = data.get("logs").and_then(Value::as_array) {
+            for line in lines.iter().filter_map(Value::as_str) {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(line);
+            }
+        }
+        if let Some(msg) = data
+            .get("message")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            if !text.is_empty() {
+                text.push_str("\n---\n");
+            }
+            text.push_str(msg);
+        }
+        if text.is_empty() {
+            return None;
+        }
+        if text.len() > MAX_BUILD_LOG_BYTES {
+            let start = text.len() - MAX_BUILD_LOG_BYTES;
+            let safe_start = text
+                .char_indices()
+                .find(|(i, _)| *i >= start)
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            text = format!("…(đã rút gọn)\n{}", &text[safe_start..]);
+        }
+        if let Ok(mut state) = self.state.lock() {
+            if let Some(rec) = state.history.iter_mut().find(|r| r.id == rec_id) {
+                rec.build_log = Some(text.clone());
+                self.persist_locked(&state);
+            }
+        }
+        Some(text)
     }
 
     fn notify_if_enabled(&self, rec: DeploymentRecord, enabled: bool) {
@@ -605,6 +683,7 @@ impl DeployService {
             started_at: Utc::now(),
             finished_at,
             duration_ms,
+            build_log: None,
         };
         if let Ok(mut state) = self.state.lock() {
             // Avoid duplicating an identical operation_id already tracked by trigger_deploy.
@@ -671,6 +750,7 @@ impl DeployService {
                 started_at: Utc::now(),
                 finished_at: None,
                 duration_ms: None,
+                build_log: None,
             };
             return Ok((queued, true));
         }
@@ -689,6 +769,7 @@ impl DeployService {
             started_at: Utc::now(),
             finished_at: None,
             duration_ms: None,
+            build_log: None,
         };
         {
             let mut state = self.state.lock().map_err(|_| ApiError::internal())?;
@@ -1141,6 +1222,7 @@ struct TriggerDeployBody {
 async fn manual_trigger_deploy(
     Extension(session): Extension<Session>,
     State(svc): State<Arc<DeployService>>,
+    headers: HeaderMap,
     body: Result<Json<TriggerDeployBody>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Json(req) = body?;
@@ -1151,6 +1233,20 @@ async fn manual_trigger_deploy(
         .and_then(|m| sanitize_line(m, 200));
     let (record, queued_after_current) =
         svc.trigger_deploy(&req.site, DeployTrigger::Manual, None, msg, None)?;
+    audit::record(
+        &svc.data_dir,
+        session.username(),
+        audit::role_str(session.access.role),
+        "deploy_trigger",
+        &req.site,
+        &audit::client_ip(&headers),
+        true,
+        if queued_after_current {
+            "Đã xếp hàng triển khai thủ công"
+        } else {
+            "Đã bắt đầu triển khai thủ công"
+        },
+    );
     Ok((
         StatusCode::ACCEPTED,
         Json(serde_json::json!({
@@ -1159,6 +1255,185 @@ async fn manual_trigger_deploy(
             "deployment": record,
         })),
     ))
+}
+
+async fn get_deployment_log(
+    Extension(session): Extension<Session>,
+    State(svc): State<Arc<DeployService>>,
+    Path(id_raw): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let id = Uuid::parse_str(&id_raw)
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Mã bản triển khai không hợp lệ."))?;
+    let snapshot = {
+        let state = svc.state.lock().map_err(|_| ApiError::internal())?;
+        state
+            .history
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Không tìm thấy lượt triển khai."))?
+    };
+    session.require_site_read(&snapshot.site)?;
+    let mut build_log = snapshot.build_log.clone();
+    if build_log.is_none() {
+        if let Some(op_id) = snapshot.operation_id {
+            build_log = svc.capture_operation_log(snapshot.id, op_id).await;
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "id": snapshot.id,
+        "site": snapshot.site,
+        "trigger": snapshot.trigger,
+        "branch": snapshot.branch,
+        "commit_sha": snapshot.commit_sha,
+        "status": snapshot.status,
+        "summary": snapshot.summary,
+        "started_at": snapshot.started_at,
+        "finished_at": snapshot.finished_at,
+        "duration_ms": snapshot.duration_ms,
+        "build_log": build_log,
+    })))
+}
+
+async fn list_site_releases(
+    Extension(session): Extension<Session>,
+    State(svc): State<Arc<DeployService>>,
+    Path(site_name): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    session.require_site_read(&site_name)?;
+    if !mpn_protocol::site::is_valid_site_name(&site_name) {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Tên site không hợp lệ."));
+    }
+    let (owner_id, site) = svc.sites.site_config(&site_name)?;
+    let data = crate::root_rpc::call_data(
+        &svc.root_socket,
+        &mpn_protocol::RootRequest::ListSiteReleases {
+            site,
+            owner_id: Some(owner_id),
+        },
+        10,
+    )
+    .await?;
+    Ok(Json(serde_json::json!({
+        "site": site_name,
+        "releases": data.get("releases").cloned().unwrap_or_else(|| Value::Array(vec![])),
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RollbackBody {
+    site: String,
+    generation: String,
+}
+
+async fn rollback_site_release(
+    Extension(session): Extension<Session>,
+    State(svc): State<Arc<DeployService>>,
+    headers: HeaderMap,
+    body: Result<Json<RollbackBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(req) = body?;
+    session.require_site_write(&req.site)?;
+    if !mpn_protocol::site::is_valid_site_name(&req.site) {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Tên site không hợp lệ."));
+    }
+    if Uuid::parse_str(&req.generation)
+        .map(|id| id.to_string() != req.generation)
+        .unwrap_or(true)
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Mã bản phát hành (generation) không hợp lệ.",
+        ));
+    }
+    let (owner_id, site) = svc.sites.site_config(&req.site)?;
+    let started_at = Utc::now();
+    let rpc = mpn_agent::root_client::call_root(
+        &svc.root_socket,
+        &mpn_protocol::RootRequest::RollbackSiteRelease {
+            site: site.clone(),
+            generation: req.generation.clone(),
+            owner_id: Some(owner_id),
+        },
+        Duration::from_secs(90),
+    )
+    .await;
+    let finished_at = Utc::now();
+    let duration_ms = (finished_at - started_at).num_milliseconds().max(0) as u64;
+    let ip = audit::client_ip(&headers);
+    let role = audit::role_str(session.access.role);
+
+    match rpc {
+        Ok(resp) => {
+            let log_text = if resp.logs.is_empty() {
+                Some(resp.message.clone())
+            } else {
+                Some(resp.logs.join("\n"))
+            };
+            let record = DeploymentRecord {
+                id: Uuid::new_v4(),
+                site: req.site.clone(),
+                operation_id: None,
+                trigger: DeployTrigger::Rollback,
+                branch: site.codebase.git_branch.clone(),
+                commit_sha: Some(req.generation[..req.generation.len().min(7)].to_string()),
+                commit_message: Some(format!(
+                    "Rollback về release {}",
+                    &req.generation[..req.generation.len().min(8)]
+                )),
+                commit_author: Some(session.username().to_string()),
+                status: if resp.ok {
+                    DeployStatus::Success
+                } else {
+                    DeployStatus::Failed
+                },
+                summary: resp.message.clone(),
+                started_at,
+                finished_at: Some(finished_at),
+                duration_ms: Some(duration_ms),
+                build_log: log_text,
+            };
+            if let Ok(mut state) = svc.state.lock() {
+                push_record_locked(&mut state, record.clone());
+                svc.persist_locked(&state);
+            }
+            audit::record(
+                &svc.data_dir,
+                session.username(),
+                role,
+                "deploy_rollback",
+                &req.site,
+                &ip,
+                resp.ok,
+                &resp.message,
+            );
+            if !resp.ok {
+                return Err(ApiError::new(StatusCode::BAD_GATEWAY, resp.message));
+            }
+            Ok(Json(serde_json::json!({
+                "ok": true,
+                "message": resp.message,
+                "deployment": record,
+            })))
+        }
+        Err(err) => {
+            audit::record(
+                &svc.data_dir,
+                session.username(),
+                role,
+                "deploy_rollback",
+                &req.site,
+                &ip,
+                false,
+                &err,
+            );
+            Err(ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                format!("Không thể rollback website: {err}"),
+            ))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1218,48 +1493,73 @@ async fn generate_deploy_key(
     Ok(Json(data))
 }
 
+use axum::response::IntoResponse;
+
 async fn receive_webhook(
     State(svc): State<Arc<DeployService>>,
     Path(site_name): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> (StatusCode, Json<Value>) {
+) -> axum::response::Response {
     if !mpn_protocol::site::is_valid_site_name(&site_name) {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "ok": false, "error": "site_not_found" })),
-        );
+        )
+            .into_response();
+    }
+    let client_ip = audit::client_ip(&headers);
+    if !svc.webhook_limiter.allow(
+        &format!("wh:{client_ip}|{site_name}"),
+        WEBHOOK_IP_SITE_LIMIT,
+        Duration::from_secs(60),
+    ) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(axum::http::header::RETRY_AFTER, "60")],
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "rate_limited",
+                "message": "Quá nhiều webhook trong 1 phút. Vui lòng thử lại sau."
+            })),
+        )
+            .into_response();
     }
     let Ok((_, site_cfg)) = svc.sites.site_config(&site_name) else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "ok": false, "error": "site_not_found" })),
-        );
+        )
+            .into_response();
     };
     if !site_cfg.uses_git_source() {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "ok": false, "error": "not_git_site" })),
-        );
+        )
+            .into_response();
     }
     let secret = {
         let Ok(state) = svc.state.lock() else {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "ok": false, "error": "state_error" })),
-            );
+            )
+                .into_response();
         };
         let Some(dcfg) = state.configs.get(&site_name) else {
             return (
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({ "ok": false, "error": "webhook_disabled" })),
-            );
+            )
+                .into_response();
         };
         if !dcfg.webhook_enabled || dcfg.webhook_secret.is_empty() {
             return (
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({ "ok": false, "error": "webhook_disabled" })),
-            );
+            )
+                .into_response();
         }
         dcfg.webhook_secret.clone()
     };
@@ -1268,15 +1568,18 @@ async fn receive_webhook(
         WebhookOutcome::Unauthorized => (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "ok": false, "error": "invalid_signature" })),
-        ),
+        )
+            .into_response(),
         WebhookOutcome::Ping(provider) => (
             StatusCode::OK,
             Json(serde_json::json!({ "ok": true, "pong": true, "provider": provider })),
-        ),
+        )
+            .into_response(),
         WebhookOutcome::Ignored(reason) => (
             StatusCode::OK,
             Json(serde_json::json!({ "ok": true, "ignored": true, "reason": reason })),
-        ),
+        )
+            .into_response(),
         WebhookOutcome::Trigger {
             trigger,
             branch,
@@ -1309,11 +1612,13 @@ async fn receive_webhook(
                         "deployment_id": record.id,
                         "status": record.status,
                     })),
-                ),
+                )
+                    .into_response(),
                 Err(err) => (
                     err.status,
                     Json(serde_json::json!({ "ok": false, "error": "trigger_failed", "message": err.message() })),
-                ),
+                )
+                    .into_response(),
             }
         }
     }
@@ -1566,6 +1871,7 @@ mod tests {
                     started_at: Utc::now(),
                     finished_at: None,
                     duration_ms: None,
+                    build_log: None,
                 },
             );
         }
@@ -1583,14 +1889,14 @@ mod tests {
         assert!(svc.pending_coalesce.lock().unwrap().contains_key("demo"));
 
         // Invalid webhook signature returns 401
-        let (status, _) = receive_webhook(
+        let resp = receive_webhook(
             State(svc.clone()),
             Path("demo".into()),
             HeaderMap::new(),
             Bytes::from_static(b"{}"),
         )
         .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
         // Valid GitHub ping returns 200 pong
         let ping_body = br#"{"zen":"ok"}"#;
@@ -1600,10 +1906,104 @@ mod tests {
             HeaderValue::from_str(&format!("sha256={}", sign_sha256(&secret2, ping_body))).unwrap(),
         );
         h.insert("x-github-event", HeaderValue::from_static("ping"));
-        let (status, body) =
-            receive_webhook(State(svc), Path("demo".into()), h, Bytes::from_static(ping_body))
-                .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body.0["pong"], true);
+        let resp = receive_webhook(
+            State(svc.clone()),
+            Path("demo".into()),
+            h.clone(),
+            Bytes::from_static(ping_body),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body_bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let json: Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(json["pong"], true);
+
+        // Rate limit: 20 total allowed (2 already sent above), 21st returns 429
+        for _ in 2..WEBHOOK_IP_SITE_LIMIT {
+            let r = receive_webhook(
+                State(svc.clone()),
+                Path("demo".into()),
+                h.clone(),
+                Bytes::from_static(ping_body),
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::OK);
+        }
+        let limited = receive_webhook(
+            State(svc),
+            Path("demo".into()),
+            h,
+            Bytes::from_static(ping_body),
+        )
+        .await;
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(limited.headers().get("retry-after").unwrap(), "60");
+    }
+
+    #[tokio::test]
+    async fn deployment_log_enforces_site_rbac() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("root.sock").to_str().unwrap().to_owned();
+        let sites = Arc::new(
+            SiteManager::new(
+                dir.path().join("data"),
+                socket.clone(),
+                "panel.example.com".into(),
+                443,
+            )
+            .unwrap(),
+        );
+        let origin = Arc::new(ManagementOrigin::parse("https://panel.example.com").unwrap());
+        let _ = sites.create(git_site("shop", "shop.example.com"), None).await;
+        let svc = DeployService::new(sites, origin, socket);
+        let rec_id = Uuid::new_v4();
+        {
+            let mut state = svc.state.lock().unwrap();
+            push_record_locked(
+                &mut state,
+                DeploymentRecord {
+                    id: rec_id,
+                    site: "shop".into(),
+                    operation_id: None,
+                    trigger: DeployTrigger::Manual,
+                    branch: "main".into(),
+                    commit_sha: Some("abcdef1".into()),
+                    commit_message: None,
+                    commit_author: None,
+                    status: DeployStatus::Success,
+                    summary: "OK".into(),
+                    started_at: Utc::now(),
+                    finished_at: Some(Utc::now()),
+                    duration_ms: Some(1200),
+                    build_log: Some("step 1 ok\nstep 2 ok".into()),
+                },
+            );
+        }
+
+        // Admin can read
+        let ok = get_deployment_log(
+            Extension(Session::test_admin()),
+            State(svc.clone()),
+            Path(rec_id.to_string()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok.0["build_log"], "step 1 ok\nstep 2 ok");
+
+        // Sub-user without access to `shop` gets 403
+        let denied_session = Session::test_with_role(
+            "viewer1",
+            crate::users::UserRole::Viewer,
+            vec!["other-site".into()],
+            vec![],
+        );
+        let err = get_deployment_log(
+            Extension(denied_session),
+            State(svc),
+            Path(rec_id.to_string()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, StatusCode::FORBIDDEN);
     }
 }

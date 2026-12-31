@@ -50,8 +50,8 @@ function notice(id, message = "", error = false) {
   }
 }
 
-function errorWithStatus(message, status) {
-  return Object.assign(new Error(message), { status });
+function errorWithStatus(message, status, data = null) {
+  return Object.assign(new Error(message), { status, data });
 }
 
 async function request(path, { body, active, key } = {}) {
@@ -77,7 +77,7 @@ async function request(path, { body, active, key } = {}) {
       showLogin("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
     }
     const message = typeof data?.error === "string" ? data.error : "Máy chủ trả về HTTP " + response.status + ".";
-    throw errorWithStatus(message, response.status);
+    throw errorWithStatus(message, response.status, data);
   }
   if (!data || typeof data !== "object") throw errorWithStatus("VPS trả về dữ liệu không hợp lệ.", 502);
   return data;
@@ -118,6 +118,10 @@ function showLogin(message = "") {
   byId("site-search").value = "";
   byId("login-form").reset();
   byId("username").value = previousUsername;
+  const totpWrap = byId("login-totp-wrap");
+  if (totpWrap) totpWrap.hidden = true;
+  const totpInput = byId("totp-code");
+  if (totpInput) totpInput.value = "";
   showPassword(false);
   byId("connecting").hidden = true;
   byId("dashboard").hidden = true;
@@ -213,10 +217,19 @@ byId("login-form").addEventListener("submit", async (event) => {
   button.textContent = "Đang đăng nhập…";
   try {
     const body = { username: byId("username").value.trim(), password: byId("password").value };
+    const totpVal = byId("totp-code")?.value.trim();
+    if (totpVal) body.totp_code = totpVal;
     enterDashboard(await request("login", { body }));
   } catch (error) {
-    notice("login-error", error.status === 401 ? "Tên đăng nhập hoặc mật khẩu chưa đúng." : error.message, true);
-    if (error.status === 401) { byId("password").focus(); byId("password").select(); }
+    if (error.data?.totp_required) {
+      const wrap = byId("login-totp-wrap");
+      if (wrap) wrap.hidden = false;
+      notice("login-error", error.message, true);
+      byId("totp-code")?.focus();
+    } else {
+      notice("login-error", error.status === 401 ? "Tên đăng nhập hoặc mật khẩu chưa đúng." : error.message, true);
+      if (error.status === 401) { byId("password").focus(); byId("password").select(); }
+    }
   } finally {
     button.disabled = false;
     button.textContent = "Đăng nhập";

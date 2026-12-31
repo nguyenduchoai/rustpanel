@@ -81,6 +81,11 @@
       const stBadge = el("span", "state", u.enabled ? "Hoạt động" : "Đã khoá");
       stBadge.dataset.tone = u.enabled ? "good" : "bad";
       stTd.append(stBadge);
+      if (u.totp_enabled) {
+        const twoFaBadge = el("span", "state", "2FA");
+        twoFaBadge.dataset.tone = "good";
+        stTd.append(" ", twoFaBadge);
+      }
       tr.append(stTd);
 
       const isAdminRole = u.role === "admin" || u.role === "super_admin";
@@ -107,11 +112,18 @@
       toggleBtn.type = "button";
       toggleBtn.addEventListener("click", () => toggleEnabled(u));
 
+      acts.append(editBtn, toggleBtn);
+      if (u.totp_enabled) {
+        const reset2faBtn = el("button", "button secondary btn-sm", "Gỡ 2FA");
+        reset2faBtn.type = "button";
+        reset2faBtn.addEventListener("click", () => resetUser2fa(u));
+        acts.append(reset2faBtn);
+      }
       const delBtn = el("button", "button danger btn-sm", "Xoá");
       delBtn.type = "button";
       delBtn.addEventListener("click", () => deleteUser(u));
 
-      acts.append(editBtn, toggleBtn, delBtn);
+      acts.append(delBtn);
       actTd.append(acts);
       tr.append(actTd);
       tbody.append(tr);
@@ -279,9 +291,74 @@
     }
   });
 
+  async function resetUser2fa(u) {
+    if (!session?.is_admin || busy) return;
+    if (!confirm(`Gỡ xác thực 2 lớp (2FA) cho tài khoản "${u.username}"?`)) return;
+    const active = session;
+    busy = true;
+    try {
+      const res = await request("users/" + encodeURIComponent(u.username) + "/reset-2fa", {
+        active,
+        body: {},
+      });
+      if (session !== active) return;
+      msg(res.message || "Đã gỡ 2FA.");
+      await refreshUsers();
+      await refreshAudit();
+    } catch (err) {
+      if (session === active) msg(err.message, true);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function refreshAudit() {
+    const body = byId("audit-table-body");
+    if (!body || !session?.is_admin) return;
+    const active = session;
+    const userFilter = (byId("audit-user-filter")?.value || "").trim();
+    const qs = userFilter ? "?limit=100&user=" + encodeURIComponent(userFilter) : "?limit=100";
+    try {
+      const res = await request("audit" + qs, { active });
+      if (session !== active) return;
+      body.replaceChildren();
+      const entries = Array.isArray(res.entries) ? res.entries : [];
+      if (!entries.length) {
+        const tr = document.createElement("tr");
+        const td = el("td", "muted", "Chưa có nhật ký hoạt động nào.");
+        td.colSpan = 7;
+        tr.append(td);
+        body.append(tr);
+        return;
+      }
+      for (const e of entries) {
+        const tr = document.createElement("tr");
+        const d = new Date(e.timestamp);
+        tr.append(el("td", "mono muted", Number.isNaN(d.getTime()) ? "—" : fmtTime.format(d)));
+        tr.append(el("td", "mono", e.username));
+        tr.append(el("td", "mono", e.action));
+        tr.append(el("td", "mono muted", e.target));
+        tr.append(el("td", "mono muted", e.ip));
+        const stTd = document.createElement("td");
+        const st = el("span", "state", e.ok ? "OK" : "Lỗi");
+        st.dataset.tone = e.ok ? "good" : "bad";
+        stTd.append(st);
+        tr.append(stTd);
+        tr.append(el("td", "muted", e.detail || "—"));
+        body.append(tr);
+      }
+    } catch (err) {
+      if (session === active) msg(err.message, true);
+    }
+  }
+
+  byId("audit-refresh-btn")?.addEventListener("click", refreshAudit);
+  byId("audit-user-filter")?.addEventListener("input", refreshAudit);
+
   document.addEventListener("rustpanel-view-changed", (ev) => {
     if (ev.detail?.view === "users" && session?.is_admin) {
       refreshUsers();
+      refreshAudit();
     }
   });
 

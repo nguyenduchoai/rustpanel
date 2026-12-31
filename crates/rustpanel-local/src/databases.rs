@@ -75,8 +75,17 @@ fn resolve_password(input: Option<String>) -> Result<String, ApiError> {
     }
 }
 
-pub(crate) fn routes(root_socket: String) -> Router {
-    let socket = Arc::new(root_socket);
+#[derive(Clone)]
+struct DbState {
+    data_dir: std::path::PathBuf,
+    socket: String,
+}
+
+pub(crate) fn routes(data_dir: std::path::PathBuf, root_socket: String) -> Router {
+    let state = Arc::new(DbState {
+        data_dir,
+        socket: root_socket,
+    });
     Router::new()
         .route("/panel/api/databases", get(overview).post(create_database))
         .route("/panel/api/databases/delete", post(delete_database))
@@ -89,15 +98,15 @@ pub(crate) fn routes(root_socket: String) -> Router {
             "/panel/api/databases/{engine}/{db_name}/dump",
             get(dump_database),
         )
-        .with_state(socket)
+        .with_state(state)
 }
 
 async fn overview(
     Extension(session): Extension<Session>,
-    State(socket): State<Arc<String>>,
+    State(state): State<Arc<DbState>>,
 ) -> Result<Json<Value>, ApiError> {
     let mut data = root_rpc::call_data(
-        &socket,
+        &state.socket,
         &RootRequest::Database {
             op: DatabaseOp::Overview,
         },
@@ -118,7 +127,8 @@ async fn overview(
 
 async fn create_database(
     Extension(session): Extension<Session>,
-    State(socket): State<Arc<String>>,
+    State(state): State<Arc<DbState>>,
+    headers: axum::http::HeaderMap,
     body: Result<Json<CreateDbRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     session.require_admin()?;
@@ -132,7 +142,17 @@ async fn create_database(
     };
     op.validate()
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
-    let reply = root_rpc::call(&socket, &RootRequest::Database { op }, 20).await?;
+    let reply = root_rpc::call(&state.socket, &RootRequest::Database { op }, 20).await?;
+    crate::audit::record(
+        &state.data_dir,
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "db_create",
+        &format!("{}:{}", req.engine.as_str(), req.db_name.trim()),
+        &crate::audit::client_ip(&headers),
+        true,
+        &reply.message,
+    );
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -148,7 +168,8 @@ async fn create_database(
 
 async fn delete_database(
     Extension(session): Extension<Session>,
-    State(socket): State<Arc<String>>,
+    State(state): State<Arc<DbState>>,
+    headers: axum::http::HeaderMap,
     body: Result<Json<DeleteDbRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     session.require_admin()?;
@@ -164,7 +185,17 @@ async fn delete_database(
     };
     op.validate()
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
-    let reply = root_rpc::call(&socket, &RootRequest::Database { op }, 20).await?;
+    let reply = root_rpc::call(&state.socket, &RootRequest::Database { op }, 20).await?;
+    crate::audit::record(
+        &state.data_dir,
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "db_delete",
+        &format!("{}:{}", req.engine.as_str(), req.db_name.trim()),
+        &crate::audit::client_ip(&headers),
+        true,
+        &reply.message,
+    );
     Ok(Json(json!({
         "ok": true,
         "message": reply.message,
@@ -173,7 +204,8 @@ async fn delete_database(
 
 async fn reset_password(
     Extension(session): Extension<Session>,
-    State(socket): State<Arc<String>>,
+    State(state): State<Arc<DbState>>,
+    headers: axum::http::HeaderMap,
     body: Result<Json<ResetPasswordRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     session.require_admin()?;
@@ -191,7 +223,17 @@ async fn reset_password(
     };
     op.validate()
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
-    let reply = root_rpc::call(&socket, &RootRequest::Database { op }, 20).await?;
+    let reply = root_rpc::call(&state.socket, &RootRequest::Database { op }, 20).await?;
+    crate::audit::record(
+        &state.data_dir,
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "db_password",
+        &format!("{}:{}", req.engine.as_str(), req.username.trim()),
+        &crate::audit::client_ip(&headers),
+        true,
+        "Đổi mật khẩu database user",
+    );
     Ok(Json(json!({
         "ok": true,
         "message": reply.message,
@@ -203,7 +245,8 @@ async fn reset_password(
 
 async fn dump_database(
     Extension(session): Extension<Session>,
-    State(socket): State<Arc<String>>,
+    State(state): State<Arc<DbState>>,
+    headers: axum::http::HeaderMap,
     Path((engine_str, db_name)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
     let engine = match engine_str.as_str() {
@@ -224,8 +267,18 @@ async fn dump_database(
     };
     op.validate()
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
-    let data = root_rpc::call_data(&socket, &RootRequest::Database { op }, 90).await?;
+    let data = root_rpc::call_data(&state.socket, &RootRequest::Database { op }, 90).await?;
     let sql = data["sql"].as_str().unwrap_or("").to_string();
+    crate::audit::record(
+        &state.data_dir,
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "db_dump",
+        &format!("{}:{}", engine.as_str(), db_name),
+        &crate::audit::client_ip(&headers),
+        true,
+        "Xuất bản sao lưu SQL",
+    );
     let mut resp = (StatusCode::OK, sql).into_response();
     resp.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -239,7 +292,8 @@ async fn dump_database(
 
 async fn import_sql(
     Extension(session): Extension<Session>,
-    State(socket): State<Arc<String>>,
+    State(state): State<Arc<DbState>>,
+    headers: axum::http::HeaderMap,
     body: Result<Json<ImportSqlRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(req) = body?;
@@ -252,6 +306,16 @@ async fn import_sql(
     };
     op.validate()
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
-    let data = root_rpc::call_data(&socket, &RootRequest::Database { op }, 180).await?;
+    let data = root_rpc::call_data(&state.socket, &RootRequest::Database { op }, 180).await?;
+    crate::audit::record(
+        &state.data_dir,
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "db_import",
+        &format!("{}:{}", req.engine.as_str(), req.db_name.trim()),
+        &crate::audit::client_ip(&headers),
+        true,
+        "Nhập tệp SQL",
+    );
     Ok(Json(data))
 }

@@ -3,8 +3,9 @@ resolver = "2"
 members = ["crates/mpn-agent", "crates/mpn-protocol", "crates/rustpanel-local"]
 
 [workspace.package]
-version = "1.8.0"
+version = "1.9.0"
 edition = "2021"
+rust-version = "1.101"
 license = "GPL-3.0-only"
 authors = ["XGO Panel Team"]
 repository = "https://github.com/nguyenduchoai/rustpanel"
@@ -34,3 +35,4 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
+trim-paths = "object"

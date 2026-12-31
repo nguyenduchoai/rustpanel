@@ -2,6 +2,7 @@ use crate::{
     auth::Session,
     http_error::ApiError,
     origin::{single_header, ManagementOrigin},
+    rate_limit::RateLimiter,
     sites::SiteManager,
 };
 use axum::{
@@ -24,7 +25,10 @@ use std::{
     io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path as FsPath, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -37,6 +41,9 @@ const MAX_TOP_REFERRERS: usize = 15;
 const MAX_ISSUES_PER_SITE: usize = 100;
 const MAX_VISITOR_HASHES: usize = 50_000;
 const ALERT_COOLDOWN_SECS: u64 = 300;
+const INGEST_IP_SITE_LIMIT: u32 = 120;
+const INGEST_SITE_GLOBAL_LIMIT: u32 = 600;
+const FLUSH_INTERVAL_SECS: u64 = 10;
 
 const SDK_JS: &str = r#"(function(){
   var s=document.currentScript;if(!s)return;
@@ -248,6 +255,8 @@ pub(crate) struct ObservabilityService {
     store: Mutex<ObservabilityStore>,
     visitors: Mutex<VisitorTracker>,
     alert_times: Mutex<BTreeMap<String, Instant>>,
+    dirty: AtomicBool,
+    limiter: RateLimiter,
 }
 
 fn current_hour_epoch() -> i64 {
@@ -503,7 +512,51 @@ impl ObservabilityService {
             store: Mutex::new(initial),
             visitors: Mutex::new(VisitorTracker::new()),
             alert_times: Mutex::new(BTreeMap::new()),
+            dirty: AtomicBool::new(false),
+            limiter: RateLimiter::new(4096),
         })
+    }
+
+    pub(crate) fn spawn_background(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let weak = Arc::downgrade(self);
+        handle.spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(FLUSH_INTERVAL_SECS));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let Some(svc) = weak.upgrade() else {
+                    break;
+                };
+                let _ = svc.flush_now();
+            }
+        });
+    }
+
+    pub(crate) fn flush_now(&self) -> Result<(), String> {
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let snapshot = self
+            .store
+            .lock()
+            .map_err(|_| "Không khoá được bộ nhớ observability.".to_string())?
+            .clone();
+        if let Err(err) = save_store(&self.data_dir, &snapshot) {
+            self.dirty.store(true, Ordering::Release);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn check_ingest_rate(&self, site: &str, client_ip: &str) -> bool {
+        let win = Duration::from_secs(60);
+        let ip_key = format!("ip:{client_ip}|site:{site}");
+        let site_key = format!("site:{site}");
+        self.limiter.allow(&ip_key, INGEST_IP_SITE_LIMIT, win)
+            && self.limiter.allow(&site_key, INGEST_SITE_GLOBAL_LIMIT, win)
     }
 
     pub(crate) fn protected_routes(self: &Arc<Self>) -> Router {
@@ -663,6 +716,20 @@ async fn ingest_event(
             Json(serde_json::json!({ "ok": false })),
         );
     }
+    let client_ip = single_header(&headers, "x-real-ip")
+        .or_else(|| {
+            single_header(&headers, "x-forwarded-for")
+                .and_then(|s| s.split(',').next().map(str::trim))
+        })
+        .unwrap_or("unknown");
+    if !svc.check_ingest_rate(&site_name, client_ip) {
+        resp_headers.insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            resp_headers,
+            Json(serde_json::json!({ "ok": false, "error": "Quá nhiều yêu cầu gửi dữ liệu." })),
+        );
+    }
     let site_host = svc
         .sites
         .site_config(&site_name)
@@ -678,12 +745,6 @@ async fn ingest_event(
         .and_then(Value::as_u64)
         .filter(|v| *v > 0 && *v <= 60_000);
 
-    let client_ip = single_header(&headers, "x-real-ip")
-        .or_else(|| {
-            single_header(&headers, "x-forwarded-for")
-                .and_then(|s| s.split(',').next().map(str::trim))
-        })
-        .unwrap_or("");
     let ua = single_header(&headers, "user-agent").unwrap_or("");
     let is_unique = svc
         .visitors
@@ -708,7 +769,7 @@ async fn ingest_event(
             *analytics.top_referrers.entry(ref_host).or_insert(0) += 1;
         }
         analytics.prune_maps();
-        let _ = save_store(&svc.data_dir, &store);
+        svc.dirty.store(true, Ordering::Release);
     }
 
     (
@@ -741,6 +802,20 @@ async fn ingest_error(
             Json(serde_json::json!({ "ok": false })),
         );
     };
+    let client_ip = single_header(&headers, "x-real-ip")
+        .or_else(|| {
+            single_header(&headers, "x-forwarded-for")
+                .and_then(|s| s.split(',').next().map(str::trim))
+        })
+        .unwrap_or("unknown");
+    if !svc.check_ingest_rate(&site_name, client_ip) {
+        resp_headers.insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            resp_headers,
+            Json(serde_json::json!({ "ok": false, "error": "Quá nhiều yêu cầu gửi dữ liệu." })),
+        );
+    }
 
     let (level, message, stack, url, release) = parse_error_payload(&body);
     let fingerprint = compute_fingerprint(&site_name, &level, &message, stack.as_deref());
@@ -783,7 +858,7 @@ async fn ingest_error(
             prune_site_issues(&mut store.issues, &site_name);
             should_notify = alert_enabled && matches!(level.as_str(), "error" | "fatal");
         }
-        let _ = save_store(&svc.data_dir, &store);
+        svc.dirty.store(true, Ordering::Release);
     }
 
     if should_notify && svc.should_send_alert(&site_name) {
@@ -879,6 +954,7 @@ async fn update_obs_config(
         }
         save_store(&svc.data_dir, &store)
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        svc.dirty.store(false, Ordering::Release);
         svc.site_obs_entry(&summary.name, &summary.hostname, &store)
     };
 
@@ -921,6 +997,7 @@ async fn update_error_status(
         let copy = issue.clone();
         save_store(&svc.data_dir, &store)
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        svc.dirty.store(false, Ordering::Release);
         copy
     };
     Ok(Json(serde_json::json!({ "ok": true, "issue": updated })))
@@ -1028,6 +1105,7 @@ mod tests {
         )
         .await;
 
+        svc.flush_now().unwrap();
         let snap = load_observability_readonly(sites.state_dir());
         let a = &snap.analytics["shop"];
         assert_eq!(a.total_pageviews, 2);
@@ -1051,6 +1129,7 @@ mod tests {
         .into_response();
         assert_eq!(er_res.status(), StatusCode::ACCEPTED);
 
+        svc.flush_now().unwrap();
         let store_after = load_observability_readonly(sites.state_dir());
         assert_eq!(store_after.issues.len(), 1);
         let fp = store_after.issues[0].fingerprint.clone();
@@ -1077,8 +1156,115 @@ mod tests {
             Bytes::from_static(sentry_body),
         )
         .await;
+        svc.flush_now().unwrap();
         let reopened = load_observability_readonly(sites.state_dir());
         assert_eq!(reopened.issues[0].status, ErrorStatus::Open);
         assert_eq!(reopened.issues[0].count, 2);
+    }
+
+    #[tokio::test]
+    async fn ingest_debounces_disk_writes_until_flush_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("root.sock").to_str().unwrap().to_owned();
+        let sites = Arc::new(
+            SiteManager::new(dir.path().join("data"), socket, "panel.example.com".into(), 443)
+                .unwrap(),
+        );
+        let origin = Arc::new(ManagementOrigin::parse("https://panel.example.com").unwrap());
+        let _ = sites.create(test_site("blog", "blog.example.com"), None).await;
+        let svc = ObservabilityService::new(sites.clone(), origin);
+        let cfg_res = update_obs_config(
+            Extension(Session::test_admin()),
+            State(svc.clone()),
+            Ok(Json(UpdateObsConfigBody {
+                site: "blog".into(),
+                enabled: Some(true),
+                alert_on_new_error: Some(false),
+                rotate_key: true,
+            })),
+        )
+        .await
+        .unwrap();
+        let key = cfg_res.0["site"]["ingest_key"].as_str().unwrap().to_string();
+
+        for i in 0..5 {
+            let mut h = HeaderMap::new();
+            h.insert("x-real-ip", HeaderValue::from_static("198.51.100.5"));
+            let body = format!(r#"{{"path":"/post-{i}"}}"#);
+            let res = ingest_event(
+                State(svc.clone()),
+                Path("blog".into()),
+                Query(KeyQuery { key: Some(key.clone()) }),
+                h,
+                Bytes::from(body),
+            )
+            .await
+            .into_response();
+            assert_eq!(res.status(), StatusCode::ACCEPTED);
+        }
+
+        // Not flushed yet -> disk still shows 0 pageviews
+        let before = load_observability_readonly(sites.state_dir());
+        assert_eq!(before.analytics.get("blog").map(|a| a.total_pageviews).unwrap_or(0), 0);
+
+        svc.flush_now().unwrap();
+        let after = load_observability_readonly(sites.state_dir());
+        assert_eq!(after.analytics["blog"].total_pageviews, 5);
+    }
+
+    #[tokio::test]
+    async fn ingest_enforces_rate_limit_with_429_and_cors() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("root.sock").to_str().unwrap().to_owned();
+        let sites = Arc::new(
+            SiteManager::new(dir.path().join("data"), socket, "panel.example.com".into(), 443)
+                .unwrap(),
+        );
+        let origin = Arc::new(ManagementOrigin::parse("https://panel.example.com").unwrap());
+        let _ = sites.create(test_site("api", "api.example.com"), None).await;
+        let svc = ObservabilityService::new(sites.clone(), origin);
+        let cfg_res = update_obs_config(
+            Extension(Session::test_admin()),
+            State(svc.clone()),
+            Ok(Json(UpdateObsConfigBody {
+                site: "api".into(),
+                enabled: Some(true),
+                alert_on_new_error: Some(false),
+                rotate_key: true,
+            })),
+        )
+        .await
+        .unwrap();
+        let key = cfg_res.0["site"]["ingest_key"].as_str().unwrap().to_string();
+
+        for _ in 0..INGEST_IP_SITE_LIMIT {
+            let mut h = HeaderMap::new();
+            h.insert("x-real-ip", HeaderValue::from_static("198.51.100.99"));
+            let res = ingest_event(
+                State(svc.clone()),
+                Path("api".into()),
+                Query(KeyQuery { key: Some(key.clone()) }),
+                h,
+                Bytes::from_static(br#"{"path":"/"}"#),
+            )
+            .await
+            .into_response();
+            assert_eq!(res.status(), StatusCode::ACCEPTED);
+        }
+
+        let mut h = HeaderMap::new();
+        h.insert("x-real-ip", HeaderValue::from_static("198.51.100.99"));
+        let limited = ingest_event(
+            State(svc.clone()),
+            Path("api".into()),
+            Query(KeyQuery { key: Some(key) }),
+            h,
+            Bytes::from_static(br#"{"path":"/"}"#),
+        )
+        .await
+        .into_response();
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(limited.headers().get("access-control-allow-origin").unwrap(), "*");
+        assert_eq!(limited.headers().get("retry-after").unwrap(), "60");
     }
 }

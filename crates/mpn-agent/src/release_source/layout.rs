@@ -6,14 +6,14 @@ use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub(super) fn store(root: &Path) -> Result<PathBuf, String> {
+pub(crate) fn store(root: &Path) -> Result<PathBuf, String> {
     Ok(root
         .parent()
         .ok_or("Site has no parent")?
         .join(".rustpanel-releases"))
 }
 
-pub(super) fn is_generation(value: &str) -> bool {
+pub(crate) fn is_generation(value: &str) -> bool {
     Uuid::parse_str(value).is_ok_and(|id| id.to_string() == value)
 }
 
@@ -128,7 +128,7 @@ pub(crate) fn recover_published(site: &SiteConfig, generation: &str) -> Result<(
     publish(root, &target)
 }
 
-pub(super) fn publish(root: &Path, target: &Path) -> Result<(), String> {
+pub(crate) fn publish(root: &Path, target: &Path) -> Result<(), String> {
     let parent = root.parent().unwrap();
     let tmp = parent.join(format!(".mpn-publish-{}", Uuid::new_v4()));
     symlink(target, &tmp).map_err(err)?;

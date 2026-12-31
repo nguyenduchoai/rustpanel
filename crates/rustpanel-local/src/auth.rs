@@ -78,6 +78,36 @@ impl Session {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_with_role(
+        username: &str,
+        role: UserRole,
+        allowed_sites: Vec<String>,
+        allowed_databases: Vec<String>,
+    ) -> Self {
+        let access = UserAccess {
+            role,
+            allowed_sites: allowed_sites.iter().cloned().collect(),
+            allowed_databases: allowed_databases.iter().cloned().collect(),
+        };
+        Self {
+            id: format!("test-{username}"),
+            info: SessionInfo {
+                username: username.into(),
+                csrf: "test-csrf".into(),
+                role,
+                is_admin: role.is_admin(),
+                can_write: role.can_write(),
+                allowed_sites,
+                allowed_databases,
+            },
+            expires: Instant::now() + SESSION_TTL,
+            revision: [0u8; 16],
+            is_super_admin: false,
+            access,
+        }
+    }
+
     pub(crate) fn handle(&self) -> &str {
         &self.id
     }
@@ -169,6 +199,8 @@ pub struct Auth {
 pub struct Login {
     username: String,
     password: String,
+    #[serde(default)]
+    totp_code: Option<String>,
 }
 
 impl Auth {
@@ -336,6 +368,8 @@ pub async fn login(
     let account = auth.account()?;
     let users_dir = auth.users_dir();
     let username = login.username.clone();
+    let client_ip = crate::audit::client_ip(&headers);
+    let users_dir_for_audit = auth.users_dir();
     let verified = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         if account.verify(&username, password.as_bytes()) {
@@ -356,15 +390,79 @@ pub async fn login(
         None
     })
     .await
-    .map_err(|_| ApiError::internal())?
-    .ok_or_else(invalid)?;
+    .map_err(|_| ApiError::internal())?;
+    let Some(verified) = verified else {
+        if let Some(dir) = users_dir_for_audit.as_deref() {
+            crate::audit::record(
+                dir,
+                &login.username,
+                "unknown",
+                "login_failed",
+                "panel",
+                &client_ip,
+                false,
+                "Sai tên đăng nhập hoặc mật khẩu",
+            );
+        }
+        return Err(invalid());
+    };
+    let role_label = crate::audit::role_str(verified.3.role);
+    if let Some(dir) = users_dir_for_audit.as_deref() {
+        if crate::totp::is_enabled(dir, &verified.0) {
+            let code = login.totp_code.as_deref().map(str::trim).unwrap_or("");
+            if code.is_empty() {
+                return Ok((
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({
+                        "error": "Tài khoản đã bật xác thực 2 lớp. Nhập mã 6 chữ số từ ứng dụng Authenticator (hoặc mã khôi phục).",
+                        "totp_required": true,
+                    })),
+                )
+                    .into_response());
+            }
+            let ok = crate::totp::verify_login_code(dir, &verified.0, code)
+                .map_err(|_| ApiError::internal())?;
+            if !ok {
+                crate::audit::record(
+                    dir,
+                    &verified.0,
+                    role_label,
+                    "login_2fa_failed",
+                    "panel",
+                    &client_ip,
+                    false,
+                    "Mã 2FA hoặc mã khôi phục không đúng",
+                );
+                return Ok((
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({
+                        "error": "Mã 2FA hoặc mã khôi phục không đúng.",
+                        "totp_required": true,
+                    })),
+                )
+                    .into_response());
+            }
+        }
+    }
     let session = auth.issue(
-        verified.0,
+        verified.0.clone(),
         verified.1,
         verified.2,
         verified.3,
         cookie_id(&headers),
     )?;
+    if let Some(dir) = users_dir_for_audit.as_deref() {
+        crate::audit::record(
+            dir,
+            &verified.0,
+            role_label,
+            "login",
+            "panel",
+            &client_ip,
+            true,
+            "Đăng nhập thành công",
+        );
+    }
     let cookie = session_cookie(&session.id, SESSION_TTL.as_secs())?;
     Ok(([(header::SET_COOKIE, cookie)], Json(session.info)).into_response())
 }
@@ -404,12 +502,25 @@ pub async fn current(Extension(session): Extension<Session>) -> Json<SessionInfo
 pub async fn logout(
     State(auth): State<Arc<Auth>>,
     Extension(session): Extension<Session>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     auth.state
         .lock()
         .map_err(|_| ApiError::internal())?
         .sessions
         .remove(&session.id);
+    if let Some(dir) = auth.users_dir() {
+        crate::audit::record(
+            &dir,
+            session.username(),
+            crate::audit::role_str(session.access.role),
+            "logout",
+            "panel",
+            &crate::audit::client_ip(&headers),
+            true,
+            "Đăng xuất",
+        );
+    }
     Ok((
         StatusCode::NO_CONTENT,
         [(header::SET_COOKIE, session_cookie("", 0)?)],

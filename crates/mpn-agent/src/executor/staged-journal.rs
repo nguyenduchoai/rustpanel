@@ -267,8 +267,11 @@ struct History {
     retired: Vec<(String, Vec<crate::web_rollout::drain::Worker>)>,
 }
 
-/// Keep the previous known-good native generation. Older copies are eligible only
-/// after the workers that could read them finished and user files have been preserved.
+const MAX_RETAINED_RELEASES: usize = 3;
+
+/// Keep up to 3 previous known-good native generations alongside the active release.
+/// Older copies are eligible only after the workers that could read them finished
+/// and user files have been preserved.
 pub(super) fn retain_previous(
     site: &SiteConfig,
     current: &str,
@@ -284,7 +287,7 @@ pub(super) fn retain_previous(
     if previous == Some(h.current.as_str()) {
         h.retired.push((h.current, workers));
     }
-    for i in (0..h.retired.len().saturating_sub(1)).rev() {
+    for i in (0..h.retired.len().saturating_sub(MAX_RETAINED_RELEASES)).rev() {
         let (gen, workers) = &h.retired[i];
         if crate::web_rollout::drain::all_gone(workers).map_err(|e| e.to_string())?
             && release_source::retire_native(site, gen)?

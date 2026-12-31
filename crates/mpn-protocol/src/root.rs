@@ -63,6 +63,20 @@ pub enum RootRequest {
     QueryOperation {
         operation_id: uuid::Uuid,
     },
+    QueryOperationLogs {
+        operation_id: uuid::Uuid,
+    },
+    ListSiteReleases {
+        site: SiteConfig,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+    },
+    RollbackSiteRelease {
+        site: SiteConfig,
+        generation: String,
+        #[serde(default)]
+        owner_id: Option<uuid::Uuid>,
+    },
     DeploySite {
         site: SiteConfig,
         #[serde(default)]

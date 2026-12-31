@@ -52,12 +52,13 @@ pub async fn change(
     let is_super = session.is_super_admin;
     let username = session.username().to_string();
     let revision = session.revision;
+    let sites_bg = sites.clone();
     // Finish the durable change and notification even if the HTTP client disconnects.
     let outcome = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let outcome = if is_super {
             let outcome = rotate(&path, revision, current.as_bytes(), new.as_bytes())?;
-            if matches!(outcome, Rotation::Changed) && sites.record_password_change().is_err() {
+            if matches!(outcome, Rotation::Changed) && sites_bg.record_password_change().is_err() {
                 eprintln!("rustpanel-local: không ghi được thông báo đổi mật khẩu");
             }
             outcome
@@ -85,6 +86,16 @@ pub async fn change(
         )),
         Rotation::Stale => Err(ApiError::unauthorized()),
         Rotation::Changed => {
+            crate::audit::record(
+                sites.state_dir(),
+                session.username(),
+                crate::audit::role_str(session.access.role),
+                "password_change",
+                session.username(),
+                &crate::audit::client_ip(&headers),
+                true,
+                "Đổi mật khẩu thành công",
+            );
             if is_super {
                 auth.state
                     .lock()

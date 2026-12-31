@@ -100,7 +100,7 @@ impl StoredSubUser {
         raw.try_into().ok()
     }
 
-    fn to_public(&self) -> UserPublicView {
+    fn to_public(&self, data_dir: &FsPath) -> UserPublicView {
         UserPublicView {
             username: self.username.clone(),
             display_name: self.display_name.clone(),
@@ -111,6 +111,7 @@ impl StoredSubUser {
             created_at: self.created_at,
             updated_at: self.updated_at,
             last_login_at: self.last_login_at,
+            totp_enabled: crate::totp::is_enabled(data_dir, &self.username),
         }
     }
 }
@@ -126,6 +127,7 @@ pub(crate) struct UserPublicView {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub last_login_at: Option<DateTime<Utc>>,
+    pub totp_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -341,6 +343,7 @@ pub(crate) fn routes(auth: Arc<Auth>, sites: Arc<SiteManager>, root_socket: Stri
         .route("/panel/api/users", get(list_users).post(create_user))
         .route("/panel/api/users/{username}/update", post(update_user))
         .route("/panel/api/users/{username}/delete", post(delete_user))
+        .route("/panel/api/users/{username}/reset-2fa", post(reset_user_2fa))
         .with_state(state)
 }
 
@@ -352,7 +355,7 @@ async fn list_users(
     let users: Vec<UserPublicView> = load_users(&state.data_dir)
         .users
         .iter()
-        .map(StoredSubUser::to_public)
+        .map(|u| u.to_public(&state.data_dir))
         .collect();
     let super_admin = state.auth.primary_username().unwrap_or_default();
     let available_sites: Vec<serde_json::Value> = state
@@ -423,6 +426,7 @@ fn default_true() -> bool {
 async fn create_user(
     State(state): State<UsersState>,
     Extension(session): Extension<Session>,
+    headers: axum::http::HeaderMap,
     body: Result<Json<CreateUserBody>, JsonRejection>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     session.require_admin()?;
@@ -507,12 +511,22 @@ async fn create_user(
             updated_at: now,
             last_login_at: None,
         };
-        let pub_view = user.to_public();
+        let pub_view = user.to_public(&state.data_dir);
         store.users.push(user);
         save_users(&state.data_dir, &store).map_err(|_| ApiError::internal())?;
         pub_view
     };
 
+    crate::audit::record(
+        &state.data_dir,
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "user_create",
+        &username,
+        &crate::audit::client_ip(&headers),
+        true,
+        format!("Tạo tài khoản vai trò {:?}", req.role),
+    );
     state.sites.push_ai_event(format!(
         "{} đã tạo tài khoản phụ {} ({:?}).",
         session.username(),
@@ -544,6 +558,7 @@ struct UpdateUserBody {
 async fn update_user(
     State(state): State<UsersState>,
     Extension(session): Extension<Session>,
+    headers: axum::http::HeaderMap,
     Path(username): Path<String>,
     body: Result<Json<UpdateUserBody>, JsonRejection>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -625,12 +640,22 @@ async fn update_user(
         // Rotate revision so any existing session for this user must re-authenticate.
         user.revision = fresh_revision_hex().map_err(|_| ApiError::internal())?;
         user.updated_at = Utc::now();
-        let pub_view = user.to_public();
+        let pub_view = user.to_public(&state.data_dir);
         save_users(&state.data_dir, &store).map_err(|_| ApiError::internal())?;
         pub_view
     };
 
     state.auth.revoke_user(&username);
+    crate::audit::record(
+        &state.data_dir,
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "user_update",
+        &username,
+        &crate::audit::client_ip(&headers),
+        true,
+        "Cập nhật quyền / trạng thái tài khoản",
+    );
     Ok(Json(json!({
         "ok": true,
         "message": format!("Đã cập nhật quyền cho tài khoản {username}."),
@@ -641,6 +666,7 @@ async fn update_user(
 async fn delete_user(
     State(state): State<UsersState>,
     Extension(session): Extension<Session>,
+    headers: axum::http::HeaderMap,
     Path(username): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     session.require_admin()?;
@@ -657,7 +683,18 @@ async fn delete_user(
         }
         save_users(&state.data_dir, &store).map_err(|_| ApiError::internal())?;
     }
+    let _ = crate::totp::reset_for_user(&state.data_dir, &username);
     state.auth.revoke_user(&username);
+    crate::audit::record(
+        &state.data_dir,
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "user_delete",
+        &username,
+        &crate::audit::client_ip(&headers),
+        true,
+        "Đã xoá tài khoản phụ",
+    );
     state.sites.push_ai_event(format!(
         "{} đã xoá tài khoản phụ {}.",
         session.username(),
@@ -666,6 +703,46 @@ async fn delete_user(
     Ok(Json(json!({
         "ok": true,
         "message": format!("Đã xoá tài khoản {username}."),
+    })))
+}
+
+async fn reset_user_2fa(
+    State(state): State<UsersState>,
+    Extension(session): Extension<Session>,
+    headers: axum::http::HeaderMap,
+    Path(username): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    session.require_admin()?;
+    if !valid_username(&username) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Tên đăng nhập không hợp lệ.",
+        ));
+    }
+    let removed = crate::totp::reset_for_user(&state.data_dir, &username)
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    crate::audit::record(
+        &state.data_dir,
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "user_reset_2fa",
+        &username,
+        &crate::audit::client_ip(&headers),
+        true,
+        if removed {
+            "Đã gỡ 2FA cho tài khoản"
+        } else {
+            "Tài khoản chưa bật 2FA"
+        },
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "removed": removed,
+        "message": if removed {
+            format!("Đã gỡ xác thực 2 lớp cho tài khoản {username}.")
+        } else {
+            format!("Tài khoản {username} hiện không bật 2FA.")
+        },
     })))
 }
 
@@ -926,5 +1003,185 @@ mod tests {
         let _ = login_as(&app, "admin", ADMIN_PW).await;
         // Viewer logs in with new password
         let _ = login_as(&app, "view_alpha", new_vw_pw).await;
+    }
+
+    #[tokio::test]
+    async fn totp_2fa_login_flow_recovery_reset_and_audit_log_rbac() {
+        let dir = tempfile::tempdir().unwrap();
+        let account_path = dir.path().join("account.json");
+        set_password(&account_path, "admin", ADMIN_PW.as_bytes()).unwrap();
+        let auth = Arc::new(Auth::new(Account::load(&account_path).unwrap()));
+        let origin = Arc::new(ManagementOrigin::parse(ORIGIN).unwrap());
+        let socket = dir.path().join("root.sock").to_str().unwrap().to_owned();
+        let sites = Arc::new(
+            SiteManager::new(
+                dir.path().join("data"),
+                socket.clone(),
+                "panel.example.com".into(),
+                443,
+            )
+            .unwrap(),
+        );
+        let app = server::router(auth, origin, sites.clone(), socket);
+        let (admin_cookie, admin_csrf, _) = login_as(&app, "admin", ADMIN_PW).await;
+
+        // Create sub-user
+        let create_op = http_call(
+            &app,
+            Method::POST,
+            "/panel/api/users",
+            &[
+                ("origin", ORIGIN),
+                ("cookie", &admin_cookie),
+                ("x-rustpanel-csrf", &admin_csrf),
+            ],
+            Some(json!({
+                "username": "ops2fa",
+                "display_name": "Ops 2FA",
+                "password": OP_PW,
+                "role": "operator",
+                "allowed_sites": [],
+                "allowed_databases": [],
+            })),
+        )
+        .await;
+        assert_eq!(create_op.status(), StatusCode::CREATED);
+
+        // Sub-user logs in and sets up 2FA
+        let (op_cookie, op_csrf, _) = login_as(&app, "ops2fa", OP_PW).await;
+        let setup = http_call(
+            &app,
+            Method::POST,
+            "/panel/api/settings/2fa/setup",
+            &[
+                ("origin", ORIGIN),
+                ("cookie", &op_cookie),
+                ("x-rustpanel-csrf", &op_csrf),
+            ],
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(setup.status(), StatusCode::OK);
+        let setup_json = json_body(setup).await;
+        let secret_b32 = setup_json["secret"].as_str().unwrap().to_string();
+        assert!(setup_json["otpauth_uri"].as_str().unwrap().starts_with("otpauth://totp/"));
+
+        let secret_bytes = crate::totp::base32_decode(&secret_b32).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let valid_code = crate::totp::totp_code_at(&secret_bytes, now);
+
+        // Enable 2FA with valid TOTP code
+        let enable = http_call(
+            &app,
+            Method::POST,
+            "/panel/api/settings/2fa/enable",
+            &[
+                ("origin", ORIGIN),
+                ("cookie", &op_cookie),
+                ("x-rustpanel-csrf", &op_csrf),
+            ],
+            Some(json!({ "code": valid_code })),
+        )
+        .await;
+        assert_eq!(enable.status(), StatusCode::OK);
+        let enable_json = json_body(enable).await;
+        let recovery_code = enable_json["recovery_codes"][0].as_str().unwrap().to_string();
+
+        // Password-only login returns 401 with totp_required: true
+        let need_2fa = http_call(
+            &app,
+            Method::POST,
+            "/panel/api/login",
+            &[("origin", ORIGIN)],
+            Some(json!({ "username": "ops2fa", "password": OP_PW })),
+        )
+        .await;
+        assert_eq!(need_2fa.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(json_body(need_2fa).await["totp_required"], true);
+
+        // Replaying the same TOTP code from enable is rejected
+        let replay = http_call(
+            &app,
+            Method::POST,
+            "/panel/api/login",
+            &[("origin", ORIGIN)],
+            Some(json!({ "username": "ops2fa", "password": OP_PW, "totp_code": valid_code })),
+        )
+        .await;
+        assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
+
+        // Recovery code works once
+        let rec_ok = http_call(
+            &app,
+            Method::POST,
+            "/panel/api/login",
+            &[("origin", ORIGIN)],
+            Some(json!({ "username": "ops2fa", "password": OP_PW, "totp_code": recovery_code })),
+        )
+        .await;
+        assert_eq!(rec_ok.status(), StatusCode::OK);
+
+        // Reusing same recovery code fails
+        let rec_dup = http_call(
+            &app,
+            Method::POST,
+            "/panel/api/login",
+            &[("origin", ORIGIN)],
+            Some(json!({ "username": "ops2fa", "password": OP_PW, "totp_code": recovery_code })),
+        )
+        .await;
+        assert_eq!(rec_dup.status(), StatusCode::UNAUTHORIZED);
+
+        // Sub-user cannot read admin Audit Log (403)
+        let audit_denied = http_call(
+            &app,
+            Method::GET,
+            "/panel/api/audit",
+            &[("cookie", &op_cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(audit_denied.status(), StatusCode::FORBIDDEN);
+
+        // Admin reads Audit Log and sees recorded events
+        let audit_ok = http_call(
+            &app,
+            Method::GET,
+            "/panel/api/audit",
+            &[("cookie", &admin_cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(audit_ok.status(), StatusCode::OK);
+        let audit_json = json_body(audit_ok).await;
+        let actions: Vec<&str> = audit_json["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["action"].as_str().unwrap())
+            .collect();
+        assert!(actions.contains(&"login"));
+        assert!(actions.contains(&"user_create"));
+        assert!(actions.contains(&"2fa_enable"));
+        assert!(actions.contains(&"login_2fa_failed"));
+
+        // Admin resets sub-user 2FA -> password-only login works again
+        let reset = http_call(
+            &app,
+            Method::POST,
+            "/panel/api/users/ops2fa/reset-2fa",
+            &[
+                ("origin", ORIGIN),
+                ("cookie", &admin_cookie),
+                ("x-rustpanel-csrf", &admin_csrf),
+            ],
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(reset.status(), StatusCode::OK);
+        let _ = login_as(&app, "ops2fa", OP_PW).await;
     }
 }

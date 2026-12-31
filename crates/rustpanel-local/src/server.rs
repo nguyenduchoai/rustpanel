@@ -234,7 +234,18 @@ async fn create_site(
 ) -> Result<impl IntoResponse, ApiError> {
     session.require_admin()?;
     let Json(site) = body?;
+    let site_name = site.name.clone();
     let summary = ops.sites.create(site, idempotency_key(&headers)?).await?;
+    crate::audit::record(
+        ops.sites.state_dir(),
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "site_create",
+        &site_name,
+        &crate::audit::client_ip(&headers),
+        true,
+        &summary.message,
+    );
     Ok((StatusCode::CREATED, Json(summary)))
 }
 
@@ -276,11 +287,21 @@ async fn update_site(
         path.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Đường dẫn không hợp lệ."))?;
     session.require_site_write(&name)?;
     let Json(patch) = body?;
-    Ok(Json(
-        ops.sites
-            .update(&name, patch, idempotency_key(&headers)?)
-            .await?,
-    ))
+    let summary = ops
+        .sites
+        .update(&name, patch, idempotency_key(&headers)?)
+        .await?;
+    crate::audit::record(
+        ops.sites.state_dir(),
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "site_update",
+        &name,
+        &crate::audit::client_ip(&headers),
+        true,
+        &summary.message,
+    );
+    Ok(Json(summary))
 }
 
 async fn delete_site(
@@ -294,11 +315,25 @@ async fn delete_site(
     let Path(name) =
         path.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Đường dẫn không hợp lệ."))?;
     let Json(req) = body?;
-    Ok(Json(
-        ops.sites
-            .delete(&name, req.purge_files, idempotency_key(&headers)?)
-            .await?,
-    ))
+    let result = ops
+        .sites
+        .delete(&name, req.purge_files, idempotency_key(&headers)?)
+        .await?;
+    crate::audit::record(
+        ops.sites.state_dir(),
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "site_delete",
+        &name,
+        &crate::audit::client_ip(&headers),
+        true,
+        if req.purge_files {
+            "Xoá website kèm dữ liệu"
+        } else {
+            "Gỡ website (giữ tệp)"
+        },
+    );
+    Ok(Json(result))
 }
 
 async fn site_logs(
@@ -434,6 +469,16 @@ async fn site_action(
         ops.deploy_service
             .record_external_redeploy(&name, &summary, DeployTrigger::Manual);
     }
+    crate::audit::record(
+        ops.sites.state_dir(),
+        session.username(),
+        crate::audit::role_str(session.access.role),
+        "site_action",
+        &name,
+        &crate::audit::client_ip(&headers),
+        true,
+        format!("Thao tác: {action}"),
+    );
     Ok(Json(summary))
 }
 
@@ -448,6 +493,7 @@ pub fn router(
     let deploy_service = DeployService::new(sites.clone(), origin.clone(), root_socket.clone());
     deploy_service.spawn_background();
     let observability = ObservabilityService::new(sites.clone(), origin.clone());
+    observability.spawn_background();
     let uptime_monitor = UptimeMonitor::new(sites.clone());
     uptime_monitor.spawn_background();
     let operations = Arc::new(Operations {
@@ -500,8 +546,12 @@ pub fn router(
         .merge(observability.protected_routes())
         .merge(uptime_monitor.routes())
         .merge(crate::settings::routes(auth.clone(), sites.clone()))
+        .merge(crate::totp::routes(sites.clone()))
         .merge(crate::files::routes(sites.clone(), root_socket.clone()))
-        .merge(crate::databases::routes(root_socket.clone()))
+        .merge(crate::databases::routes(
+            sites.state_dir().to_path_buf(),
+            root_socket.clone(),
+        ))
         .merge(
             Router::new()
                 .merge(backup_routes)
@@ -523,6 +573,7 @@ pub fn router(
                     origin.clone(),
                 ))
                 .merge(crate::migrations::routes(sites.clone()))
+                .merge(crate::audit::routes(sites.clone()))
                 .merge(crate::users::routes(auth.clone(), sites, root_socket))
                 .route_layer(middleware::from_fn(auth::require_admin)),
         )
